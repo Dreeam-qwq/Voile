@@ -126,13 +126,20 @@ copy_licenses() {
     cp "$WORK"/linux/lkd/licenses/* "$WORK"/linux/neptune/licenses/* "$WORK"/linux/dxmt/licenses/* \
         "$WORK"/linux/d3dmetal-native/licenses/* "$licenses/linux/"
     cp "$WORK/linux/dxmt/SOURCE" "$licenses/linux/dxmt-source.txt"
+    for module in gstreamer gst-plugins-base gst-libav; do
+        cp "$WORK/linux/src/$module/COPYING" "$licenses/linux/$module.txt"
+    done
+    # gst-libav uses the GPL build of FFmpeg in the Debian root.
+    cp "$RUNTIME/LICENSE" "$licenses/linux/gst-libav-GPL.txt"
     # The Debian root: every package with its version and URL, which also locate its source package.
     cp "$WORK"/linux/debian-root/lock*.json "$licenses/linux/"
 }
 
 write_manifest() {
-    local proton
+    local proton gst_linux
     proton="$(basename "$(field proton url)" .tar.gz)"
+    gst_linux="$(PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$WORK/linux/sysroot/usr/lib/x86_64-linux-gnu/pkgconfig" \
+        pkg-config --modversion gstreamer-1.0)"
     cat > "$PACKAGE/runtime.json" <<EOF
 {
   "version": "$VERSION",
@@ -154,6 +161,7 @@ write_manifest() {
     "dxmt": "$(git -C "$RUNTIME/dxmt" rev-parse HEAD)",
     "d3dmetal-native": "$(basename "$(field d3dmetal-native url)" .tar.gz)",
     "steamclient": "$(basename "$(field steam-linux url)")",
+    "gstreamer": "$gst_linux",
     "debian-root": "$(basename "$(field debian-root url)" .tar.xz)"
   }
 }
@@ -181,6 +189,16 @@ verify() {
     # (128 + signal) fails whatever it printed.
     local linux="$root/$NAME/linux"
     mkdir -p "$root/home"
+    # Use the build's inspection tool, but only the extracted runtime's libraries, plugins and scanner.
+    local gst_version
+    gst_version="$(plutil -extract linux.gstreamer raw -o - "$root/$NAME/runtime.json")"
+    FEXDARWIN_LKD=1 FEXDARWIN_ROOT="$linux/root" FEXDARWIN_ROOT_RO=1 \
+        FEXDARWIN_BIND="/opt/tools=$WORK/linux/sysroot/usr/bin:ro;/opt/obelisk=$linux/guest:ro;/home/user=$root/home" \
+        "$linux/engine/run-with-timeout.sh" 60 "$linux/engine/fexdarwin-run" \
+        --env HOME=/home/user --env PATH=/opt/tools:/usr/bin:/bin \
+        /bin/sh -ec 'for element in filesrc videoconvert avdec_h264; do
+            gst-inspect-1.0 --atleast-version="$1" "$element"
+        done' sh "$gst_version" || fail "Missing GStreamer $gst_version elements in the Linux runtime"
     for program in "${programs[@]}"; do
         status=0
         output="$(FEXDARWIN_LKD=1 FEXDARWIN_ROOT="$linux/root" FEXDARWIN_ROOT_RO=1 \

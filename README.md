@@ -96,6 +96,8 @@ voile-lkd, Neptune and DXMT build from their submodules like Wine, in their own 
 | `windows/` | Neptune's 64-bit `d3d11.dll`, `dxgi.dll` and `d3d12.dll`, built from the `neptune` submodule, which a launch copies into the prefix (`WINEDLLOVERRIDES=d3d11,dxgi,d3d12=n`). |
 | `root/` | The Debian trixie amd64 root the guest runs on, the `debian-root` archive (`linux/root`, `import-debian-root.sh`), plus `/etc/ld.so.preload`, which names `/opt/obelisk/steam-hostpid.so`. |
 
+The Linux engine builds GStreamer 1.28.10 (core, the base libraries and playback/conversion plugins, and gst-libav) against the root's GLib, Orc and FFmpeg 7.1. The newer H.264 decoder avoids repeatedly renegotiating buffers when the coded and visible widths differ, which could abort playback on a seek. The other plugins, including the demuxers and parsers, stay Debian's. `runtime.json` reports this build under `linux.gstreamer`; the top-level `gstreamer` version is the macOS engine's.
+
 ### How a launch assembles it
 
 In what follows, `RUNTIME` is the Linux engine's runtime, the release's `linux` folder.
@@ -162,7 +164,7 @@ Pre-releases are betas, `v<CrossOver version>-<revision>.beta<n>` such as `v26.3
   - `voile-lkd` is [voile-lkd](https://github.com/Zagrios/voile-lkd), the Linux engine's host programs, with FEX as its own submodule.
   - `neptune` is [Neptune](https://github.com/Zagrios/neptune), the Direct3D driver of the Linux engine and its render server.
   - `dxmt` is [Zagrios/dxmt](https://github.com/Zagrios/dxmt), Direct3D 10 and 11 on Metal: upstream DXMT, the commits of UTM's native backend it needs, and a Windows-layout `WCHAR`. `build.sh` builds its Wine DLLs, 32- and 64-bit, and `build-linux.sh` its native library for the render server.
-- **Archives**, pinned by URL and SHA-256 in `sources.json`: the CrossOver tarball for FreeType, GnuTLS and GMP, Nettle, Proton, Valve's steamclient libraries for Windows and Linux, Wine Mono and its license, D3DMetal, LLVM's sources for DXMT, d3dmetal-native and llvm-mingw, and the Linux engine's zig, Debian root and Debian headers. A mismatch stops the build.
+- **Archives**, pinned by URL and SHA-256 in `sources.json`: the CrossOver tarball for FreeType, GnuTLS and GMP, Nettle, Proton, Valve's steamclient libraries for Windows and Linux, Wine Mono and its license, D3DMetal, LLVM's sources for DXMT, d3dmetal-native and llvm-mingw, and the Linux engine's zig, GStreamer sources, Debian root and Debian headers. A mismatch stops the build.
 - **Patches**, `patches/<component>/NNNN-name.patch`, applied in order onto the sources of an archived component, today Proton's `lsteamclient` and UTM's `d3dmetal-native`. A patch that no longer applies stops the build.
 
 Proton's `lsteamclient` and `steam_helper` keep their own licenses. They are downloaded at build time and never copied into this repository.

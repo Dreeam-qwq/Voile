@@ -151,19 +151,71 @@ build_archives() {
     done
 }
 
-# Headers of FreeType, GnuTLS, GStreamer and GLib for the guest's versions (Debian -dev packages), linked against the
-# root's libraries, and the X11 key symbols lsteamclient maps Windows keys to (headers only: the guest has no X11).
-# GStreamer backs winegstreamer, which plays the videos games play through Media Foundation.
-GSTREAMER_DEV_PACKAGES=(debian-gstreamer-dev debian-gst-plugins-base-dev debian-gio-dev)
+# Cross-build the decoder and the GStreamer libraries it needs, not a newer Debian FFmpeg stack.
+# Keep the other plugins from the root: GStreamer 1.x loads plugins built against older 1.x releases.
+# Debian's FFmpeg enables GPL codecs, so gst-libav must identify itself as GPL.
+GSTREAMER_DEV_PACKAGES=(debian-gio-dev debian-zlib-dev debian-orc-dev debian-avcodec-dev
+    debian-avfilter-dev debian-avformat-dev debian-avutil-dev)
+GSTREAMER_OPTIONS=(--buildtype=release -Doptimization=2 --strip --wrap-mode=nofallback -Dauto_features=disabled)
+GSTREAMER_MODULES=(
+    "gstreamer -Dtools=enabled -Dcoretracers=enabled"
+    "gst-plugins-base -Dorc=enabled -Dapp=enabled -Daudioconvert=enabled -Daudioresample=enabled
+        -Dplayback=enabled -Dtypefind=enabled -Dvideoconvertscale=enabled"
+    "gst-libav -Dc_args=-DGST_LIBAV_ENABLE_GPL"
+)
+
+build_gstreamer() {
+    local module words name archive src obj libdir=lib/x86_64-linux-gnu
+    # Host GLib generators from build.sh, guest libraries only. The installed paths must be the guest's:
+    # libgstreamer finds its plugins and scanner relative to them.
+    cat > "$LINUX/gstreamer.ini" <<EOF
+[binaries]
+c = ['$ZIG/zig', 'cc', '-target', '$TARGET']
+cpp = ['$ZIG/zig', 'c++', '-target', '$TARGET']
+ar = ['$ZIG/zig', 'ar']
+strip = '$MINGW/bin/llvm-strip'
+pkg-config = 'pkg-config'
+glib-mkenums = '$WORK/deps/gstreamer/bin/glib-mkenums'
+glib-genmarshal = '$WORK/deps/gstreamer/bin/glib-genmarshal'
+[properties]
+needs_exe_wrapper = true
+sys_root = '$SYSROOT'
+pkg_config_libdir = '$SYSROOT/usr/$libdir/pkgconfig'
+[host_machine]
+system = 'linux'
+cpu_family = 'x86_64'
+cpu = 'x86_64'
+endian = 'little'
+EOF
+    for module in "${GSTREAMER_MODULES[@]}"; do
+        read -r -d '' -a words <<< "$module" || true
+        name="${words[0]}"
+        archive="$(fetch "linux-$name")"
+        src="$LINUX/src/$name"
+        obj="$LINUX/obj/$name"
+        rm -rf "$src" "$obj"
+        mkdir -p "$src"
+        tar -xJf "$archive" -C "$src" --strip-components 1
+        PKG_CONFIG_PATH= meson setup "$obj" "$src" --cross-file "$LINUX/gstreamer.ini" \
+            --prefix=/usr --libdir="$libdir" --libexecdir="$libdir/gstreamer1.0" \
+            -Dc_link_args="$WINE_UNIX_LDFLAGS" "${GSTREAMER_OPTIONS[@]}" "${words[@]:1}"
+        DESTDIR="$SYSROOT" ninja -C "$obj" -j"$JOBS" install
+    done
+}
 
 build_sysroot() {
-    local key package archive member library paths
+    local key package archive member library paths module
     key="$(field debian-freetype-dev sha256)-$(field debian-gnutls-dev sha256)-$(field debian-root sha256)"
     key+="-$(field debian-x11proto-dev sha256)"
     for package in "${GSTREAMER_DEV_PACKAGES[@]}"; do
         key+="-$(field "$package" sha256)"
     done
+    key+=" $(field zig sha256) $(field llvm-mingw sha256) $TARGET $WINE_UNIX_LDFLAGS ${GSTREAMER_OPTIONS[*]}"
+    for module in "${GSTREAMER_MODULES[@]}"; do
+        key+=" $module $(field "linux-${module%% *}" sha256)"
+    done
     current sysroot "$key" && return
+    rm -f "$LINUX/stamps/sysroot"
     echo "==> sysroot"
     rm -rf "$SYSROOT"
     mkdir -p "$SYSROOT"
@@ -175,14 +227,21 @@ build_sysroot() {
         if [[ "$package" == debian-gio-dev ]]; then
             paths+=(./usr/lib/x86_64-linux-gnu/glib-2.0/include)
         fi
+        case "$package" in
+            debian-freetype-dev|debian-gnutls-dev|debian-x11proto-dev) ;;
+            *) paths+=(./usr/lib/x86_64-linux-gnu/pkgconfig) ;;
+        esac
         ar p "$archive" "$member" | tar -xf - -C "$SYSROOT" "${paths[@]}"
     done
-    mkdir -p "$SYSROOT/usr/lib/x86_64-linux-gnu"
-    for library in libfreetype.so.6 libgnutls.so.30 libgstreamer-1.0.so.0 libgstvideo-1.0.so.0 libgstaudio-1.0.so.0 \
-        libgsttag-1.0.so.0 libgobject-2.0.so.0 libglib-2.0.so.0; do
+    # Only dynamic linking: do not pull in the private dependencies of Debian's static libraries.
+    sed -i '' '/^Requires[.]private:/d' "$SYSROOT"/usr/lib/x86_64-linux-gnu/pkgconfig/*.pc
+    for library in libfreetype.so.6 libgnutls.so.30 libgobject-2.0.so.0 libglib-2.0.so.0 libgio-2.0.so.0 \
+        libgmodule-2.0.so.0 libgthread-2.0.so.0 libz.so.1 liborc-0.4.so.0 \
+        libavcodec.so.61 libavfilter.so.10 libavformat.so.61 libavutil.so.59; do
         ln -sf "$LINUX/debian-root/root/usr/lib/x86_64-linux-gnu/$library" \
             "$SYSROOT/usr/lib/x86_64-linux-gnu/${library%.so.*}.so"
     done
+    build_gstreamer
     stamp sysroot "$key"
 }
 
@@ -488,6 +547,18 @@ build_d3dmetal_native() {
 # LD_PRELOAD. The library changes only the getpid() calls of Valve's steamclient.so.
 GUEST_PRELOAD=/opt/obelisk/steam-hostpid.so
 
+# Overlay only the runtime files. Replace Debian's SONAME links and their targets together.
+stage_gstreamer() {
+    local src="$SYSROOT/usr/lib/x86_64-linux-gnu" dst="$STAGE/root/usr/lib/x86_64-linux-gnu"
+    local scanner=gstreamer1.0/gstreamer-1.0/gst-plugin-scanner library
+    for library in "$src"/libgst*.so.0; do
+        rm -f "$dst/${library##*/}" "$dst/${library##*/}".*
+    done
+    cp -P "$src"/libgst*.so.0* "$dst/"
+    cp "$src"/gstreamer-1.0/*.so "$dst/gstreamer-1.0/"
+    cp "$src/$scanner" "$dst/$scanner"
+}
+
 # The runtime's layout: engine/ (host programs), graphics/ (arm64 render server, DXMT), graphics/x86_64 (x86_64
 # render server, d3dmetal-native), windows/ (Neptune's DLLs for the prefix), wine/ (voile-wine for Linux, with
 # lsteamclient and steam.exe), steam/ (Valve's Linux steamclient), guest/ (libraries a launch preloads in the guest),
@@ -516,6 +587,7 @@ build_stage() {
     ln -s ../../steam/steamclient.dll ../../steam/steamclient64.dll "$STAGE/steam/"
     ditto "$LINUX/neptune/windows" "$STAGE/windows"
     cp -cR "$LINUX/debian-root/root" "$STAGE/root"
+    stage_gstreamer
     ditto "$LINUX/lkd/root" "$STAGE/root"
     printf '%s\n' "$GUEST_PRELOAD" > "$STAGE/root/etc/ld.so.preload"
     stamp stage "$key"
