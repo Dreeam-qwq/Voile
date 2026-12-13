@@ -391,3 +391,15 @@ index 0000000000000000000000000000000000000000..91befd97e86e99ba8a869a2016ddb2a2
 +
 +#endif
 +
+diff --git a/include/Makefile.in b/include/Makefile.in
+index 516c03f320425adb3e793de64e7944e71fc86ff9..cba31f65dd6717c92869eae4f31a25ee81a20199 100644
+--- a/include/Makefile.in
++++ b/include/Makefile.in
+@@ -983,6 +983,7 @@ SOURCES = \
+ 	wine/mscvpdb.h \
+ 	wine/mssign.h \
+ 	wine/nsi.h \
++	wine/obelisk_camera.h \
+ 	wine/opengl_driver.h \
+ 	wine/orpc.idl \
+ 	wine/plugplay.idl \
