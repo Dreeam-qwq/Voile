@@ -135,8 +135,11 @@ copy_licenses() {
     cp "$WORK"/linux/debian-root/lock*.json "$licenses/linux/"
 }
 
+source "$RUNTIME/scripts/camera-manifest.sh"
+
 write_manifest() {
-    local proton gst_linux
+    local proton gst_linux camera
+    camera="$(camera_manifest "$PACKAGE/linux")"
     proton="$(basename "$(field proton url)" .tar.gz)"
     gst_linux="$(PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$WORK/linux/sysroot/usr/lib/x86_64-linux-gnu/pkgconfig" \
         pkg-config --modversion gstreamer-1.0)"
@@ -162,6 +165,7 @@ write_manifest() {
     "d3dmetal-native": "$(basename "$(field d3dmetal-native url)" .tar.gz)",
     "steamclient": "$(basename "$(field steam-linux url)")",
     "gstreamer": "$gst_linux",
+$camera
     "debian-root": "$(basename "$(field debian-root url)" .tar.xz)"
   }
 }

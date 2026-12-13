@@ -1,0 +1,393 @@
+diff --git a/dlls/avicap32/v4l.c b/dlls/avicap32/v4l.c
+index 4f3a162c8385497584de5f6237cb2ff14bc0ae5e..088634e73f3b835e48383aeb6f10da60bff06e21 100644
+--- a/dlls/avicap32/v4l.c
++++ b/dlls/avicap32/v4l.c
+@@ -41,6 +41,9 @@
+ #include "wine/debug.h"
+ 
+ #include "unixlib.h"
++#if defined(__linux__) && defined(__x86_64__)
++#include "wine/obelisk_camera.h"
++#endif
+ 
+ #ifdef HAVE_LINUX_VIDEODEV2_H
+ 
+@@ -125,9 +128,24 @@ static NTSTATUS get_device_desc(void *args)
+     return STATUS_UNSUCCESSFUL;
+ }
+ 
++static NTSTATUS describe_device(void *args)
++{
++#if defined(__linux__) && defined(__x86_64__)
++    struct get_device_desc_params *params = args;
++
++    if (camera_present(params->index))
++    {
++        memcpy(params->name, u"Obelisk Mac Camera", sizeof(u"Obelisk Mac Camera"));
++        memcpy(params->version, u"1.0", sizeof(u"1.0"));
++        return STATUS_SUCCESS;
++    }
++#endif
++    return get_device_desc(args);
++}
++
+ const unixlib_entry_t __wine_unix_call_funcs[] =
+ {
+-    get_device_desc,
++    describe_device,
+ };
+ 
+ #ifdef _WIN64
+diff --git a/dlls/qcap/v4l.c b/dlls/qcap/v4l.c
+index 44f643d68ab7e0b3203a4d3c96db7eb62bf1bcbb..1c43a8a15e2de1bf56d5404f0c0640670ef0ea82 100644
+--- a/dlls/qcap/v4l.c
++++ b/dlls/qcap/v4l.c
+@@ -50,6 +50,10 @@
+ #define WIN32_NO_STATUS
+ #include "initguid.h"
+ #include "qcap_private.h"
++#if defined(__linux__) && defined(__x86_64__)
++#include <pthread.h>
++#include "wine/obelisk_camera.h"
++#endif
+ #include "winternl.h"
+ 
+ #ifdef HAVE_LINUX_VIDEODEV2_H
+@@ -102,6 +106,10 @@ struct video_capture_device
+     BYTE *image_data;
+ 
+     int fd, mmap;
++    BOOL bridge;
++#ifdef OB_CAMERA_SOCKET
++    pthread_mutex_t stream_lock;
++#endif
+ };
+ 
+ static int xioctl(int fd, int request, void * arg)
+@@ -123,7 +131,13 @@ static struct video_capture_device *get_device( video_capture_device_t dev )
+ static void device_destroy(struct video_capture_device *device)
+ {
+     if (device->fd != -1)
+-        video_close(device->fd);
++    {
++        if (device->bridge) close(device->fd);
++        else video_close(device->fd);
++    }
++#ifdef OB_CAMERA_SOCKET
++    if (device->bridge) pthread_mutex_destroy(&device->stream_lock);
++#endif
+     if (device->caps_count)
+         free(device->caps);
+     free(device->image_data);
+@@ -135,7 +149,13 @@ static const struct caps *find_caps(struct video_capture_device *device, const A
+     const VIDEOINFOHEADER *video_info = (VIDEOINFOHEADER *)mt->pbFormat;
+     LONG index;
+ 
+-    if (mt->cbFormat < sizeof(VIDEOINFOHEADER) || !video_info)
++    if (mt->cbFormat < sizeof(VIDEOINFOHEADER) || !video_info) return NULL;
++    if (device->bridge && (!IsEqualGUID(&mt->majortype, &MEDIATYPE_Video)
++            || video_info->bmiHeader.biSize != sizeof(BITMAPINFOHEADER)
++            || video_info->bmiHeader.biPlanes != 1 || video_info->bmiHeader.biBitCount != 32
++            || video_info->bmiHeader.biCompression != BI_RGB
++            || (video_info->bmiHeader.biSizeImage && video_info->bmiHeader.biSizeImage != device->image_size)
++            || (mt->lSampleSize && mt->lSampleSize != device->image_size)))
+         return NULL;
+ 
+     for (index = 0; index < device->caps_count; index++)
+@@ -279,6 +299,7 @@ static NTSTATUS v4l_device_get_prop_range( void *args )
+     struct video_capture_device *device = get_device(params->device);
+     struct v4l2_queryctrl ctrl;
+ 
++    if (device->bridge) return E_PROP_ID_UNSUPPORTED;
+     ctrl.id = v4l2_cid_from_qcap_property(params->property);
+ 
+     if (xioctl(device->fd, VIDIOC_QUERYCTRL, &ctrl) == -1)
+@@ -301,6 +322,7 @@ static NTSTATUS v4l_device_get_prop( void *args )
+     struct video_capture_device *device = get_device(params->device);
+     struct v4l2_control ctrl;
+ 
++    if (device->bridge) return E_PROP_ID_UNSUPPORTED;
+     ctrl.id = v4l2_cid_from_qcap_property(params->property);
+ 
+     if (xioctl(device->fd, VIDIOC_G_CTRL, &ctrl) == -1)
+@@ -321,6 +343,7 @@ static NTSTATUS v4l_device_set_prop( void *args )
+     struct video_capture_device *device = get_device(params->device);
+     struct v4l2_control ctrl;
+ 
++    if (device->bridge) return E_PROP_ID_UNSUPPORTED;
+     ctrl.id = v4l2_cid_from_qcap_property(params->property);
+     ctrl.value = params->value;
+ 
+@@ -357,6 +380,29 @@ static NTSTATUS v4l_device_read_frame( void *args )
+     const struct read_frame_params *params = args;
+     struct video_capture_device *device = get_device(params->device);
+ 
++#ifdef OB_CAMERA_SOCKET
++    if (device->bridge)
++    {
++        BYTE *pixels = params->data;
++        int i, ok;
++
++        /* A quick Pause/Run can race the last read on the filter thread. */
++        pthread_mutex_lock(&device->stream_lock);
++        ok = device->fd >= 0 && camera_request(device->fd, 'F', pixels, OB_CAMERA_WIDTH * OB_CAMERA_HEIGHT * 3);
++        pthread_mutex_unlock(&device->stream_lock);
++        if (!ok) return FALSE;
++        /* Expand bottom-up BGR24 in place, backwards to preserve unread input. */
++        for (i = OB_CAMERA_WIDTH * OB_CAMERA_HEIGHT - 1; i >= 0; --i)
++        {
++            BYTE b = pixels[3*i], g = pixels[3*i+1], r = pixels[3*i+2];
++            pixels[4*i] = b;
++            pixels[4*i+1] = g;
++            pixels[4*i+2] = r;
++            pixels[4*i+3] = 0xff;
++        }
++        return TRUE;
++    }
++#endif
+     while (video_read(device->fd, device->image_data, device->image_size) < 0)
+     {
+         if (errno != EAGAIN)
+@@ -372,11 +418,9 @@ static NTSTATUS v4l_device_read_frame( void *args )
+ 
+ #define TICKSPERSEC ((LONGLONG)10000000)
+ 
+-static void fill_caps(__u32 pixelformat, __u32 width, __u32 height,
++static void fill_caps(__u32 pixelformat, __u32 width, __u32 height, LONG depth,
+         LONGLONG max_frame_interval, LONGLONG min_frame_interval, struct caps *caps)
+ {
+-    LONG depth = 24;
+-
+     memset(caps, 0, sizeof(*caps));
+     caps->video_info.dwBitRate = width * height * depth * TICKSPERSEC / min_frame_interval;
+     caps->video_info.bmiHeader.biSize = sizeof(caps->video_info.bmiHeader);
+@@ -387,7 +431,7 @@ static void fill_caps(__u32 pixelformat, __u32 width, __u32 height,
+     caps->video_info.bmiHeader.biCompression = BI_RGB;
+     caps->video_info.bmiHeader.biSizeImage = width * height * depth / 8;
+     caps->media_type.majortype = MEDIATYPE_Video;
+-    caps->media_type.subtype = MEDIASUBTYPE_RGB24;
++    caps->media_type.subtype = depth == 32 ? MEDIASUBTYPE_RGB32 : MEDIASUBTYPE_RGB24;
+     caps->media_type.bFixedSizeSamples = TRUE;
+     caps->media_type.bTemporalCompression = FALSE;
+     caps->media_type.lSampleSize = width * height * depth / 8;
+@@ -414,6 +458,7 @@ static NTSTATUS v4l_device_get_caps( void *args )
+     const struct get_caps_params *params = args;
+     struct video_capture_device *device = get_device(params->device);
+ 
++    if (params->index >= (unsigned int)device->caps_count) return E_INVALIDARG;
+     *params->caps   = device->caps[params->index].config;
+     *params->mt     = device->caps[params->index].media_type;
+     *params->format = device->caps[params->index].video_info;
+@@ -436,12 +481,21 @@ static NTSTATUS v4l_device_get_frame_intervals( void *args )
+ 
+     struct v4l2_frmivalenum frmival =
+     {
+-        .pixel_format = device->caps[params->caps_index].pixelformat,
+         .width = params->width,
+         .height = params->height,
+     };
+     __u32 count = 0;
+ 
++    if (params->caps_index >= (unsigned int)device->caps_count) return E_INVALIDARG;
++#ifdef OB_CAMERA_SOCKET
++    if (device->bridge)
++    {
++        *params->count = params->width == OB_CAMERA_WIDTH && params->height == OB_CAMERA_HEIGHT;
++        if (*params->count && params->intervals) params->intervals[0] = OB_CAMERA_TICKS;
++        return S_OK;
++    }
++#endif
++    frmival.pixel_format = device->caps[params->caps_index].pixelformat;
+     for (frmival.index = 0; xioctl(device->fd, VIDIOC_ENUM_FRAMEINTERVALS, &frmival) != -1; ++frmival.index)
+     {
+         if (frmival.type == V4L2_FRMIVAL_TYPE_DISCRETE)
+@@ -586,7 +640,7 @@ static NTSTATUS v4l_device_create( void *args )
+         if (!new_caps)
+             goto error;
+         device->caps = new_caps;
+-        fill_caps(format.fmt.pix.pixelformat, frmsize.discrete.width, frmsize.discrete.height,
++        fill_caps(format.fmt.pix.pixelformat, frmsize.discrete.width, frmsize.discrete.height, 24,
+                 max_frame_interval, min_frame_interval, &device->caps[device->caps_count]);
+         device->caps_count++;
+ 
+@@ -616,11 +670,63 @@ error:
+     return E_FAIL;
+ }
+ 
++static NTSTATUS create_device(void *args)
++{
++#ifdef OB_CAMERA_SOCKET
++    const struct create_params *params = args;
++
++    if (camera_present(params->index))
++    {
++        struct video_capture_device *device;
++        struct caps *caps;
++        const int size = OB_CAMERA_WIDTH * OB_CAMERA_HEIGHT * 4;
++
++        if (!(device = calloc(1, sizeof(*device)))) return E_OUTOFMEMORY;
++        if (!(caps = calloc(1, sizeof(*caps))))
++        {
++            free(device);
++            return E_OUTOFMEMORY;
++        }
++        if (pthread_mutex_init(&device->stream_lock, NULL))
++        {
++            free(caps);
++            free(device);
++            return E_FAIL;
++        }
++        device->bridge = TRUE;
++        device->fd = -1;
++        device->image_size = size;
++        device->caps_count = 1;
++        device->caps = caps;
++        device->current_caps = caps;
++        fill_caps(0, OB_CAMERA_WIDTH, OB_CAMERA_HEIGHT, 32, OB_CAMERA_TICKS, OB_CAMERA_TICKS, caps);
++        caps->video_info.AvgTimePerFrame = OB_CAMERA_TICKS;
++        caps->media_type.pbFormat = (BYTE *)&caps->video_info;
++        caps->config.InputSize = caps->config.MaxOutputSize;
++        caps->config.MinCroppingSize = caps->config.MaxCroppingSize = caps->config.MaxOutputSize;
++        *params->device = (ULONG_PTR)device;
++        return S_OK;
++    }
++#endif
++    return v4l_device_create(args);
++}
++
+ static NTSTATUS v4l_device_start( void *args )
+ {
+     const struct start_params *params = args;
+     struct video_capture_device *device = get_device(params->device);
+ 
++#ifdef OB_CAMERA_SOCKET
++    if (device->bridge)
++    {
++        int fd;
++        pthread_mutex_lock(&device->stream_lock);
++        if (device->fd >= 0) close(device->fd);
++        device->fd = fd = camera_connect('S');
++        pthread_mutex_unlock(&device->stream_lock);
++        return fd < 0 ? E_FAIL : S_OK;
++    }
++#endif
+     if (device->started) return S_OK;
+ 
+     if (xioctl(device->fd, VIDIOC_S_FMT, &device->device_format) == -1)
+@@ -642,7 +748,7 @@ static NTSTATUS v4l_device_destroy( void *args )
+ 
+ const unixlib_entry_t __wine_unix_call_funcs[] =
+ {
+-    v4l_device_create,
++    create_device,
+     v4l_device_start,
+     v4l_device_destroy,
+     v4l_device_check_format,
+diff --git a/dlls/qcap/vfwcapture.c b/dlls/qcap/vfwcapture.c
+index 97f79c9f5218c7d42eafbafaa2de9f4a07e412c1..2b3c7eff888e61a8f370c31cac8991fbd345ded0 100644
+--- a/dlls/qcap/vfwcapture.c
++++ b/dlls/qcap/vfwcapture.c
+@@ -429,7 +429,7 @@ static HRESULT WINAPI AMStreamConfig_GetStreamCaps(IAMStreamConfig *iface,
+     TRACE("filter %p, index %d, pmt %p, vscc %p.\n", filter, index, pmt, vscc);
+ 
+     V4L_CALL( get_caps_count, &count_params );
+-    if (index > count)
++    if (index < 0 || index >= count)
+         return S_FALSE;
+ 
+     if (!(mt = CoTaskMemAlloc(sizeof(AM_MEDIA_TYPE))))
+diff --git a/include/wine/obelisk_camera.h b/include/wine/obelisk_camera.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..91befd97e86e99ba8a869a2016ddb2a2ede1bb76
+--- /dev/null
++++ b/include/wine/obelisk_camera.h
+@@ -0,0 +1,89 @@
++/* Optional local camera transport for the Linux engine. LGPL-2.1-or-later. */
++#ifndef __WINE_OBELISK_CAMERA_H
++#define __WINE_OBELISK_CAMERA_H
++
++#include <errno.h>
++#include <poll.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/un.h>
++#include <time.h>
++#include <unistd.h>
++
++#define OB_CAMERA_SOCKET "/run/obelisk-camera/v1.sock"
++#define OB_CAMERA_WIDTH 640
++#define OB_CAMERA_HEIGHT 480
++#define OB_CAMERA_TICKS 333333
++
++static inline long long camera_ms(void)
++{
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
++}
++
++/* One deadline covers all fragments, even if a peer only sends one byte at a time. */
++static inline int camera_read(int fd, unsigned char *dst, size_t size, long long deadline)
++{
++    struct pollfd pfd = {fd, POLLIN, 0};
++    while (size)
++    {
++        int left = deadline - camera_ms();
++        ssize_t n;
++
++        if (left <= 0) return 0;
++        if (poll(&pfd, 1, left) < 0)
++        {
++            if (errno == EINTR) continue;
++            return 0;
++        }
++        if (!(pfd.revents & POLLIN)) return 0;
++        n = recv(fd, dst, size, MSG_DONTWAIT);
++        if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
++        if (n <= 0) return 0;
++        dst += n;
++        size -= n;
++    }
++    return 1;
++}
++
++/* Camera v1: fixed geometry. Little-endian payload length; no variable-size allocation. */
++static inline int camera_request(int fd, unsigned char op, unsigned char *data, unsigned int size)
++{
++    unsigned char header[12], request[8] = {'O','C','A','M',1,op,0,0};
++    long long deadline = camera_ms() + (size ? 3000 : 250);
++    unsigned int length;
++
++    if (send(fd, request, sizeof(request), MSG_NOSIGNAL | MSG_DONTWAIT) != sizeof(request) ||
++        !camera_read(fd, header, sizeof(header), deadline) ||
++        memcmp(request, header, sizeof(request))) return 0;
++    memcpy(&length, header + 8, sizeof(length));
++    return length == size && camera_read(fd, data, size, deadline);
++}
++
++static inline int camera_connect(unsigned char op)
++{
++    const struct sockaddr_un addr = {.sun_family = AF_UNIX, .sun_path = OB_CAMERA_SOCKET};
++    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
++    if (fd < 0) return -1;
++    if (!connect(fd, (const struct sockaddr *)&addr, sizeof(addr)) && camera_request(fd, op, NULL, 0))
++        return fd;
++    close(fd);
++    return -1;
++}
++
++/* Never take the slot of a physical device. A stale socket isn't a camera. */
++static inline int camera_present(unsigned int index)
++{
++    struct stat st;
++    int fd;
++    if (index || lstat(OB_CAMERA_SOCKET, &st) || !S_ISSOCK(st.st_mode) ||
++        !lstat("/dev/video0", &st) || errno != ENOENT) return 0;
++    if ((fd = camera_connect('Q')) < 0) return 0;
++    close(fd);
++    return 1;
++}
++
++#endif
++
