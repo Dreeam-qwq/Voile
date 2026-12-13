@@ -37,7 +37,8 @@ jobs:
       - name: Cross-build Linux Wine, Steam bridge and GStreamer
         run: |
           ./scripts/build-linux.sh --camera-overlay > build/linux-build.log 2>&1 || {
-            tail -100 build/linux-build.log
+            grep -iE 'error:|fatal:|undefined reference|make.*\*\*\*' build/linux-build.log | tail -30 || true
+            tail -40 build/linux-build.log
             exit 1
           }
       - name: Verify and package the stripped overlay and corresponding source

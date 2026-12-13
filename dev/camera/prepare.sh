@@ -7,7 +7,8 @@ checkout() {
     [[ ! -e "$dir" || (-d "$dir" && ! -L "$dir" && -z "$(ls -A "$dir")") ]] ||
         { echo "$dir is not empty" >&2; exit 1; }
     git init -q "$dir"
-    git -C "$dir" fetch --depth=1 "https://github.com/SpecialOperations/$repo.git" "$commit"
+    git -C "$dir" remote add origin "https://github.com/SpecialOperations/$repo.git"
+    git -C "$dir" fetch --depth=1 origin "$commit"
     git -C "$dir" checkout --detach FETCH_HEAD
     test "$(git -C "$dir" rev-parse HEAD)" = "$commit"
 }

@@ -641,7 +641,10 @@ if [[ ${1:-} == --linux-tools ]]; then
         --enable-archs=i386,x86_64 --disable-tests --without-x --without-gstreamer \
         --without-freetype --without-gnutls --without-sdl --without-vulkan \
         CC="clang -arch x86_64" CXX="clang++ -arch x86_64"
-    make -j"$JOBS" __tooldeps__
+    # wrc looks for locale and codepage tables beside the host tools, not
+    # in the Linux object tree where the resources are being compiled.
+    make -j"$JOBS" __tooldeps__ nls/all
+    test -s nls/locale.nls && test -s nls/c_1252.nls || fail "Missing host Wine NLS tables"
     exit 0
 fi
 build_sources
