@@ -1,0 +1,217 @@
+diff --git a/dlls/wineobelisk.drv/obelisk.c b/dlls/wineobelisk.drv/obelisk.c
+index 51a5d93a9cbd8854dd6a1c851dc067db9c4e3b94..14d0511f496692f3c9f224005e7cd8a3b034587d 100644
+--- a/dlls/wineobelisk.drv/obelisk.c
++++ b/dlls/wineobelisk.drv/obelisk.c
+@@ -84,6 +84,7 @@ struct obelisk_win
+     RECT  window;    /* window rect in screen coordinates */
+     RECT  visible;   /* visible rect in screen coordinates */
+     RECT  client;    /* client rect relative to the visible rect (window pixels) */
++    enum { IME_UNOBSERVED, IME_DETACHED, IME_REASSOCIATED } ime_context;
+     BOOL  frame_pending;
+     RECT  pending;   /* visible rect the user gave the macOS window, applied by the window's thread */
+     struct obelisk_buffer buffers[NB_BUFFERS];
+@@ -1316,6 +1317,101 @@ static BOOL hold_scroll( struct held_scroll *held, const struct wsd_ev_wheel *ev
+     return *wheel_x || *wheel_y;
+ }
+ 
++/* IME requests refer to a top-level wsd window. Coordinates from win32u are
++ * already in physical screen pixels; wsd needs offsets from the visible frame. */
++static BOOL ime_supported;
++
++static BOOL send_ime_state( HWND hwnd, UINT action, const RECT *rect )
++{
++    struct wsd_ime_state state = { .action = action };
++    struct obelisk_win *win;
++
++    if (!ime_supported || !hwnd) return FALSE;
++    pthread_mutex_lock( &win_lock );
++    if ((win = get_win( hwnd )) && win->created)
++    {
++        state.window_id = win_id( win );
++        if (rect)
++        {
++            state.x = rect->left - win->visible.left;
++            state.y = rect->bottom - win->visible.top;
++        }
++    }
++    pthread_mutex_unlock( &win_lock );
++    return state.window_id && wsd_send( WSD_IME_STATE, &state, sizeof(state), NULL, 0, -1 );
++}
++
++/* Engines that only associate a HIMC while editing need not call
++ * ImmSetOpenStatus. Don't mistake a permanently attached default HIMC for
++ * a text field. Observe transitions on the existing frame notifications. */
++static void sync_ime_context( UINT window_id, BOOL refocused )
++{
++    GUITHREADINFO info = { .cbSize = sizeof(info) };
++    struct obelisk_win *win;
++    BOOL attached, notify = FALSE;
++
++    if (!ime_supported || !NtUserGetGUIThreadInfo( 0, &info ) ||
++        !info.hwndFocus || info.hwndFocus != info.hwndActive) return;
++    attached = !!NtUserGetWindowInputContext( info.hwndFocus );
++
++    pthread_mutex_lock( &win_lock );
++    if ((win = get_win_by_id( window_id )) && win->hwnd == info.hwndFocus && win->created && win->shown)
++    {
++        if (!attached)
++        {
++            notify = win->ime_context == IME_REASSOCIATED;
++            win->ime_context = IME_DETACHED;
++        }
++        else if (win->ime_context == IME_DETACHED || (refocused && win->ime_context == IME_REASSOCIATED))
++        {
++            notify = TRUE;
++            win->ime_context = IME_REASSOCIATED;
++        }
++    }
++    pthread_mutex_unlock( &win_lock );
++    if (notify) send_ime_state( info.hwndFocus, attached ? WSD_IME_OPEN : WSD_IME_CLOSE, NULL );
++}
++
++static void OBELISK_NotifyIMEStatus( HWND hwnd, UINT status )
++{
++    send_ime_state( NtUserGetAncestor( hwnd, GA_ROOT ), status ? WSD_IME_OPEN : WSD_IME_CLOSE, NULL );
++}
++
++static BOOL OBELISK_SetIMECompositionRect( HWND hwnd, RECT rect )
++{
++    return send_ime_state( hwnd, WSD_IME_CARET, &rect );
++}
++
++/* Same asynchronous IMM path as winemac and winewayland. Never retarget a
++ * delayed composition to a different foreground window. */
++static void handle_ime( HWND hwnd, const char *payload, UINT len )
++{
++    GUITHREADINFO info = { .cbSize = sizeof(info) };
++    WCHAR text[WSD_MAX_PAYLOAD / sizeof(WCHAR) + 1];
++    struct wsd_ev_ime ev;
++    UINT count, i;
++
++    if (!ime_supported || !hwnd || len < sizeof(ev) || (len - sizeof(ev)) % sizeof(WCHAR)) return;
++    memcpy( &ev, payload, sizeof(ev) );
++    count = (len - sizeof(ev)) / sizeof(WCHAR);
++    if (ev.commit > 1 || ev.start > ev.end || ev.end > count) return;
++    if (!NtUserGetGUIThreadInfo( 0, &info ) || !info.hwndFocus ||
++        NtUserGetAncestor( info.hwndFocus, GA_ROOT ) != hwnd) return;
++
++    memcpy( text, payload + sizeof(ev), count * sizeof(WCHAR) );
++    for (i = 0; i < count; i++) if (!text[i]) return;
++    text[count] = 0;
++    if (!NtUserGetWindowInputContext( info.hwndFocus ))
++    {
++        /* Some game engines disassociate their HIMC outside native controls. */
++        if (ev.commit)
++            for (i = 0; i < count; i++) NtUserPostMessage( info.hwndFocus, WM_CHAR, text[i], 1 );
++        return;
++    }
++    NtUserMessageCall( info.hwndFocus, WINE_IME_POST_UPDATE, ev.commit ? -1 : MAKELONG(ev.start, ev.end),
++                       ev.commit ? 0 : (LPARAM)text, ev.commit ? text : NULL, NtUserImeDriverCall, FALSE );
++}
++
+ static void handle_event( const struct wsd_hdr *hdr, const char *payload )
+ {
+     const struct wsd_window *w = (const struct wsd_window *)payload;
+@@ -1355,8 +1451,12 @@ static void handle_event( const struct wsd_hdr *hdr, const char *payload )
+         const struct wsd_ev_presented *ev = (const void *)payload;
+         void (*listener)( UINT, UINT64, UINT64 ) = presented_listener;
+         if (listener && (ev->buffer_id & 0x80000000)) listener( ev->buffer_id, ev->serial, ev->presented_ns );
++        sync_ime_context( ev->window_id, FALSE );
+         break;
+     }
++    case WSD_EV_IME:
++        handle_ime( hwnd, payload, hdr->len );
++        break;
+     case WSD_EV_KEY:
+     {
+         const struct wsd_ev_key *ev = (const void *)payload;
+@@ -1438,7 +1538,11 @@ static void handle_event( const struct wsd_hdr *hdr, const char *payload )
+     {
+         const struct wsd_window_flag *ev = (const void *)payload;
+         TRACE( "focus %u hwnd %p\n", ev->value, hwnd );
+-        if (hwnd && ev->value) NtUserPostMessage( hwnd, WM_OBELISK_TAKE_FOCUS, 0, 0 );
++        if (hwnd && ev->value)
++        {
++            NtUserPostMessage( hwnd, WM_OBELISK_TAKE_FOCUS, 0, 0 );
++            sync_ime_context( ev->window_id, TRUE );
++        }
+         break;
+     }
+     case WSD_EV_CLOSE:
+@@ -1661,6 +1765,8 @@ static const struct user_driver_funcs obeliskdrv_funcs =
+     .pDestroyCursorIcon = OBELISK_DestroyCursorIcon,
+     .pDestroyWindow = OBELISK_DestroyWindow,
+     .pGetWindowStyleMasks = OBELISK_GetWindowStyleMasks,
++    .pNotifyIMEStatus = OBELISK_NotifyIMEStatus,
++    .pSetIMECompositionRect = OBELISK_SetIMECompositionRect,
+     .pSetCursor = OBELISK_SetCursor,
+     .pSetCursorPos = OBELISK_SetCursorPos,
+     .pSetWindowText = OBELISK_SetWindowText,
+@@ -1676,6 +1782,7 @@ static NTSTATUS obeliskdrv_init( void *arg )
+ {
+     const char *path = getenv( "WINE_OBELISK_SOCKET" );
+     struct sockaddr_un addr = { .sun_family = AF_UNIX };
++    UINT caps = WSD_CAP_IME;
+     struct wsd_hello req = { WSD_PROTOCOL_VERSION, getpid() };
+     char payload[WSD_MAX_PAYLOAD];
+     struct wsd_hdr hdr;
+@@ -1689,12 +1796,17 @@ static NTSTATUS obeliskdrv_init( void *arg )
+         WARN( "cannot connect to wsd at %s: %s\n", path, strerror(errno) );
+         goto fail;
+     }
+-    if (!wsd_send( WSD_HELLO, &req, sizeof(req), NULL, 0, -1 )) goto fail;
++    if (!wsd_send( WSD_HELLO, &req, sizeof(req), &caps, sizeof(caps), -1 )) goto fail;
+     do
+     {
+         if (!wsd_read( &hdr, payload )) goto fail;
+     } while (hdr.type != WSD_EV_HELLO);
+     memcpy( &hello, payload, min( hdr.len, sizeof(hello) ));
++    if (hdr.len >= sizeof(hello) + sizeof(caps))
++    {
++        memcpy( &caps, payload + sizeof(hello), sizeof(caps) );
++        ime_supported = !!(caps & WSD_CAP_IME);
++    }
+     TRACE( "wsd pid %u display %ux%u @%u Hz scale %u/1000\n", hello.server_pid, hello.display_width_px,
+            hello.display_height_px, hello.max_refresh_hz, hello.backing_scale_x1000 );
+     __wine_set_user_driver( &obeliskdrv_funcs, WINE_GDI_DRIVER_VERSION );
+diff --git a/dlls/wineobelisk.drv/wsd_protocol.h b/dlls/wineobelisk.drv/wsd_protocol.h
+index 184c4b629f46ed83e3d05fb551b7b75d556ad6cf..c18ad7839948b5eab9cbf67b1ba4255af35db539 100644
+--- a/dlls/wineobelisk.drv/wsd_protocol.h
++++ b/dlls/wineobelisk.drv/wsd_protocol.h
+@@ -59,6 +59,7 @@ enum {
+   WSD_AUDIO_OPEN_INPUT = 34, /* wsd_audio_open + 1 fd: an input stream (the default microphone) writing a shared ring */
+   WSD_SET_DISPLAY_MODE = 35, /* wsd_display_mode: the size the client's game switched the display to, see PROTOCOL.md */
+   WSD_CLIPBOARD_SET = 36,    /* UTF-8 text: update the Mac's general pasteboard from the Windows clipboard */
++  WSD_IME_STATE = 37,        /* wsd_ime_state */
+ };
+ 
+ /* server -> client */
+@@ -82,6 +83,7 @@ enum {
+   WSD_EV_DISPLAY = 117,    /* wsd_hello_reply: the main screen changed (size, scale, refresh rate or work area) */
+   WSD_EV_APP_DEACTIVATED = 118, /* no payload: another app became the active one (Cmd-Tab, a click, a link opened) */
+   WSD_EV_CLIPBOARD = 119,       /* UTF-8 text: the Mac's general pasteboard changed */
++  WSD_EV_IME = 120,            /* wsd_ev_ime + UTF-16LE, no terminator */
+ };
+ 
+ enum { WSD_FMT_BGRA8 = 1, WSD_FMT_RGBA8 = 2, WSD_FMT_RGB10A2 = 3 };
+@@ -102,6 +104,11 @@ enum {
+ enum { WSD_KEY_DOWN = 1u << 0, WSD_KEY_REPEAT = 1u << 1, WSD_KEY_ISO = 1u << 2, WSD_KEY_SYNTHETIC = 1u << 31 };
+ 
+ struct wsd_hello { uint32_t version, client_pid; };
++/* Optional uint32_t flags appended to HELLO and acknowledged in EV_HELLO. Old clients get raw keys only. */
++enum { WSD_CAP_IME = 1 };
++enum { WSD_IME_CLOSE, WSD_IME_OPEN, WSD_IME_CARET };
++struct wsd_ime_state { uint32_t window_id, action; int32_t x, y; };
++struct wsd_ev_ime { uint32_t window_id, commit, start, end; };
+ struct wsd_hello_reply {
+   uint32_t version, server_pid;
+   uint32_t display_width_px, display_height_px; /* main screen, pixels at the effective scale */
+@@ -264,6 +271,8 @@ struct wsd_ev_error { uint32_t request_type; int32_t code; };
+ #endif
+ WSD_ASSERT_SIZE(wsd_hdr, 8);
+ WSD_ASSERT_SIZE(wsd_hello_reply, 48);
++WSD_ASSERT_SIZE(wsd_ime_state, 16);
++WSD_ASSERT_SIZE(wsd_ev_ime, 16);
+ WSD_ASSERT_SIZE(wsd_display_mode, 8);
+ WSD_ASSERT_SIZE(wsd_window_create, 16);
+ WSD_ASSERT_SIZE(wsd_cursor_clip, 24);

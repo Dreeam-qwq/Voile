@@ -1,0 +1,378 @@
+diff --git a/wsd/PROTOCOL.md b/wsd/PROTOCOL.md
+index d341778c900f3abadca29a93600d8bf90ed13b59..7adb3477f5ab732d3b5c19227815c339fb2f09d1 100644
+--- a/wsd/PROTOCOL.md
++++ b/wsd/PROTOCOL.md
+@@ -31,7 +31,7 @@ rules that the header cannot express.
+ 
+ | type | name | payload | effect |
+ | --- | --- | --- | --- |
+-| 1 | HELLO | `wsd_hello` | replies `EV_HELLO` with the size in pixels, max refresh and effective scale (see Render percent) of the screen with the menu bar (the origin of window coordinates, whichever screen has the key window), and its work area (without the menu bar and the Dock; zero from older servers) |
++| 1 | HELLO | `wsd_hello`, optionally followed by a 32-bit capability mask | replies `EV_HELLO` with the size in pixels, max refresh and effective scale (see Render percent) of the screen with the menu bar (the origin of window coordinates, whichever screen has the key window), and its work area (without the menu bar and the Dock; zero from older servers) |
+ | 2 | WINDOW_CREATE | `wsd_window_create` + UTF-8 title | NSWindow + layer-backed view with an opaque black `CAMetalLayer`; size in pixels; ids are client-chosen, max 16. `WSD_STYLE_TITLED` gives the macOS title bar (with close, minimize and zoom buttons as `CLOSABLE`, `MINIATURIZABLE`, `RESIZABLE` ask), `BORDERLESS` none; `TOPMOST` floats above the windows that are not, `NOACTIVATE` never becomes the key window |
+ | 3 | WINDOW_DESTROY | `wsd_window` | releases a pending frame, restores relative mode, closes |
+ | 4 | WINDOW_SHOW | `wsd_window_flag` | 1: activate app, in front of the server's windows as the key window, then one `EV_RESIZE`; 2: in front without becoming key and without activating the app (Win32 `SWP_NOACTIVATE`); 0: `orderOut` |
+@@ -58,6 +58,7 @@ rules that the header cannot express.
+ | 33 | SCREEN_SAVER | `wsd_window_flag` (window ignored) | 0: the display does not sleep on its own (`PreventUserIdleDisplaySleep`) until 1 or the client leaves |
+ | 34 | AUDIO_OPEN_INPUT | `wsd_audio_open` + 1 fd | like the audio output open (type 20, see `wsd_protocol.h`), for the default microphone: wsd fills the shared ring, the client reads it and publishes `read_frames`. The frames arrive in the open request's rate, channels and sample format (CoreAudio converts them). START, STOP and CLOSE as for output; RESET is refused with `-EINVAL`, the client resets the ring itself. macOS asks the user for microphone access when the first stream starts |
+ | 35 | SET_DISPLAY_MODE | `wsd_display_mode` | the client's game switched the display to width x height pixels (`ChangeDisplaySettings`, a Direct3D mode switch): the screen the clients see takes that size, as under a lower render percent (see Display mode). A side of the native screen or more is not lowered, 0x0 gives the native screen back; so does the client that asked going away. Every client hears `EV_DISPLAY` when the screen changes, and the one that asked always hears it, even when nothing changed. A server from before it answers `EV_ERROR` `-ENOSYS` |
++| 37 | IME_STATE | `wsd_ime_state` | With negotiated `WSD_CAP_IME`, open/close the text session or place candidates at the caret (pixels relative to the top left of the visible frame). A caret update alone does not enable text input. |
+ | 18 | PRESENT_REGION | `wsd_present_region` | like PRESENT, but into an overlay plane (a `CAMetalLayer` sublayer) placed at x,y width x height window pixels; used for a D3D swapchain in the client area while the base plane keeps the GDI surface (frame, title). 0x0 removes the plane. `EV_PRESENTED`/`EV_RELEASE` as for PRESENT |
+ | 17 | WINDOW_SET_FRAME | `wsd_window_frame` | moves (`WSD_FRAME_MOVE`: content top-left at x,y screen pixels, origin top-left of the screen with the menu bar) and/or resizes (`WSD_FRAME_SIZE`: content width x height pixels, 1..16384). A size change sends exactly one `EV_RESIZE`. When AppKit places the window elsewhere (a title bar is kept below the menu bar and on screen), an `EV_FRAME` gives the frame it got. Rejected with `-EINVAL` while fullscreen |
+ 
+@@ -65,8 +66,8 @@ rules that the header cannot express.
+ 
+ | type | name | payload |
+ | --- | --- | --- |
+-| 101 | EV_HELLO | `wsd_hello_reply`; `native_width_px` x `native_height_px` is the screen without a game's display mode (the render percent still applies), zero from older servers |
+-| 102 | EV_KEY | `wsd_ev_key` + UTF-8 `NSEvent.characters` (empty for modifiers). `mac_keycode` is the `kVK_*` virtual keycode; modifier keys arrive through `flagsChanged` with `WSD_KEY_DOWN` computed from the modifier bit, except Caps Lock, a toggle: a press and a release for each change, and one more pair when a window becomes key if it changed meanwhile. `WSD_KEY_ISO`: the key comes from an ISO keyboard, where `kVK_ISO_Section` and `kVK_ANSI_Grave` swap places. No IME/text-input composition yet |
++| 101 | EV_HELLO | `wsd_hello_reply` optionally followed by the negotiated 32-bit capability mask; `native_width_px` x `native_height_px` is the screen without a game's display mode (the render percent still applies), zero from older servers |
++| 102 | EV_KEY | `wsd_ev_key` + UTF-8 `NSEvent.characters` (empty for modifiers). `mac_keycode` is the `kVK_*` virtual keycode; modifier keys arrive through `flagsChanged` with `WSD_KEY_DOWN` computed from the modifier bit, except Caps Lock, a toggle: a press and a release for each change, and one more pair when a window becomes key if it changed meanwhile. `WSD_KEY_ISO`: the key comes from an ISO keyboard, where `kVK_ISO_Section` and `kVK_ANSI_Grave` swap places. Host input source switches do not generate Space events. Keys consumed by native composition and their releases are not forwarded |
+ | 103 | EV_BUTTON | `wsd_ev_button`: 0 left, 1 right, 2+ `buttonNumber`; position in window pixels, top-left origin |
+ | 104 | EV_MOTION | `wsd_ev_motion` absolute, window pixels; bit 0 = clamped by the clip rectangle |
+ | 105 | EV_RELATIVE | `wsd_ev_relative` raw deltas (relative mode only) |
+@@ -83,6 +84,7 @@ rules that the header cannot express.
+ | 116 | EV_ZOOM | `wsd_window`: the zoom (green) button; the client maximizes or restores and sets the frame itself |
+ | 117 | EV_DISPLAY | `wsd_hello_reply`: the screen with the menu bar changed size, scale or refresh rate, or a client set a display mode (not sent for its work area alone) |
+ | 118 | EV_APP_DEACTIVATED | no payload: another app became the active one (Cmd-Tab, a click elsewhere, a link opened in the browser); the client puts the game in the background. Not sent for Obelisk's game overlay, see "Application" |
++| 120 | EV_IME | With `WSD_CAP_IME`, `wsd_ev_ime` + UTF-16LE text without a terminator. For preedit (commit=0), start and end bound a selection in UTF-16 units; empty preedit clears it. For committed text (commit=1), both offsets are zero. |
+ 
+ All times are `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)` nanoseconds, the same timebase as
+ `mach_absolute_time` and `CACurrentMediaTime`.
+diff --git a/wsd/wsd.m b/wsd/wsd.m
+index 11091f149c012df530ff6c287c963b0c44529dfd..a89767631a19197c3cb1049cd6b4fe4a575a7249 100644
+--- a/wsd/wsd.m
++++ b/wsd/wsd.m
+@@ -178,7 +178,12 @@ static void probe_frame(WsdBuffer *b, uint64_t client_ns, uint64_t rx_ns) {
+   g_probe_have_last = YES;
+ }
+ 
+-@interface WsdView : NSView
++@interface WsdView : NSView <NSTextInputClient>
++@property BOOL imeEnabled, imeCommand, hasCaret;
++@property NSPoint caret;
++@property NSRange selection;
++@property(copy) NSString *preedit;
++@property(strong) NSMutableIndexSet *imeKeys;
+ @property(weak) id owner; /* WsdWindow */
+ @end
+ 
+@@ -261,6 +266,7 @@ static void probe_frame(WsdBuffer *b, uint64_t client_ns, uint64_t rx_ns) {
+ @property(strong) NSMutableIndexSet *heldKeys;
+ - (void)sendEvent:(uint32_t)type payload:(const void *)p len:(uint32_t)n extra:(NSData *)extra;
+ - (void)noteKey:(uint32_t)code down:(BOOL)down;
++- (void)sendKey:(uint32_t)code down:(BOOL)down;
+ - (NSWindowLevel)levelForActive:(BOOL)active;
+ - (WsdScale)pointerScale;
+ - (CGPoint)screenPointForPixel:(NSPoint)px;
+@@ -956,6 +962,7 @@ static void audio_clock_leave(WsdAudio *a) {
+ }
+ 
+ @interface WsdClient : NSObject
++@property BOOL imeCapable;
+ @property int fd;
+ @property pid_t pid;
+ @property(strong) dispatch_source_t readSrc, writeSrc;
+@@ -1229,7 +1236,25 @@ static CAMetalLayer *make_metal_layer(void) {
+   return l;
+ }
+ 
+-
++/* Only keyboard layouts and selectable input modes, never palettes, disabled
++ * sources or the parent of an input mode. Read the list on each switch. */
++static BOOL cycle_input_source(NSTextInputContext *context) {
++  NSDictionary *filter = @{(__bridge NSString *)kTISPropertyInputSourceCategory:
++                               (__bridge NSString *)kTISCategoryKeyboardInputSource,
++                           (__bridge NSString *)kTISPropertyInputSourceIsSelectCapable: @YES};
++  NSArray *sources = CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)filter, false));
++  NSUInteger count = sources.count;
++  if (count < 2) return NO;
++  for (NSUInteger i = 0; i < count; i++) {
++    TISInputSourceRef source = (__bridge TISInputSourceRef)sources[i];
++    NSString *identifier = (__bridge NSString *)TISGetInputSourceProperty(source, kTISPropertyInputSourceID);
++    if (![context.selectedKeyboardInputSource isEqual:identifier]) continue;
++    TISInputSourceRef next = (__bridge TISInputSourceRef)sources[(i + 1) % count];
++    context.selectedKeyboardInputSource = (__bridge NSString *)TISGetInputSourceProperty(next, kTISPropertyInputSourceID);
++    return YES;
++  }
++  return NO;
++}
+ 
+ @implementation WsdView
+ - (BOOL)acceptsFirstResponder { return YES; }
+@@ -1291,6 +1316,21 @@ static CAMetalLayer *make_metal_layer(void) {
+   return [super performKeyEquivalent:e];
+ }
+ 
++/* Holding Ctrl-Space can give the system switcher the modifier releases without
++ * taking focus. Wine only sees key transitions, not the next event's modifier mask. */
++- (void)releaseMissingModifiers:(NSEventModifierFlags)flags {
++  if (g_injecting) return;
++  WsdWindow *w = self.ww;
++  if (!w.heldKeys.count) return;
++  if (!(flags & NSEventModifierFlagControl)) {
++    if ([w.heldKeys containsIndex:kVK_Control]) [w sendKey:kVK_Control down:NO];
++    if ([w.heldKeys containsIndex:kVK_RightControl]) [w sendKey:kVK_RightControl down:NO];
++  }
++  if (!(flags & NSEventModifierFlagOption)) {
++    if ([w.heldKeys containsIndex:kVK_Option]) [w sendKey:kVK_Option down:NO];
++    if ([w.heldKeys containsIndex:kVK_RightOption]) [w sendKey:kVK_RightOption down:NO];
++  }
++}
+ - (void)key:(NSEvent *)e down:(BOOL)down {
+   struct wsd_ev_key k = {self.ww.windowId,
+                          (down ? WSD_KEY_DOWN : 0) | (e.isARepeat ? WSD_KEY_REPEAT : 0) | [self iso:e] | [self synth],
+@@ -1299,8 +1339,125 @@ static CAMetalLayer *make_metal_layer(void) {
+   [self.ww noteKey:e.keyCode down:down];
+   [self.ww sendEvent:WSD_EV_KEY payload:&k len:sizeof(k) extra:chars];
+ }
+-- (void)keyDown:(NSEvent *)e { [self key:e down:YES]; }
+-- (void)keyUp:(NSEvent *)e { [self key:e down:NO]; }
++/* macOS owns the source switcher. Only route keys into the input context
++ * during a text session: a selected IME must not eat movement or chat keys. */
++- (void)sendIME:(NSString *)text commit:(BOOL)commit {
++  if (!self.ww.client.imeCapable) return;
++  struct wsd_ev_ime ev = {self.ww.windowId, commit, (uint32_t)self.selection.location,
++                          (uint32_t)NSMaxRange(self.selection)};
++  NSData *data = [text dataUsingEncoding:NSUTF16LittleEndianStringEncoding];
++  if (!data || data.length > WSD_MAX_PAYLOAD - sizeof(ev)) { NSBeep(); return; }
++  [self.ww sendEvent:WSD_EV_IME payload:&ev len:sizeof(ev) extra:data];
++}
++- (void)cancelComposition {
++  if (!self.hasMarkedText) return;
++  self.preedit = nil;
++  self.selection = NSMakeRange(0, 0);
++  [self.inputContext discardMarkedText];
++  [self sendIME:@"" commit:NO];
++}
++- (void)enableIME:(BOOL)enable {
++  enable = enable && self.ww.client.imeCapable;
++  if (self.imeEnabled == enable) return;
++  self.imeEnabled = enable;
++  LOG("window %u: native text input %s", self.ww.windowId, enable ? "on" : "off");
++  if (!self.imeEnabled) [self cancelComposition];
++}
++- (void)toggleIME:(id)sender { [self enableIME:!self.imeEnabled]; }
++- (BOOL)validateMenuItem:(NSMenuItem *)item {
++  if (item.action == @selector(toggleIME:)) {
++    item.state = self.imeEnabled ? NSControlStateValueOn : NSControlStateValueOff;
++    return self.ww.client.imeCapable;
++  }
++  return YES;
++}
++- (BOOL)hasMarkedText { return self.preedit.length != 0; }
++- (NSRange)markedRange { return self.hasMarkedText ? NSMakeRange(0, self.preedit.length) : NSMakeRange(NSNotFound, 0); }
++- (NSRange)selectedRange { return self.selection; }
++- (NSArray *)validAttributesForMarkedText { return @[]; }
++- (NSUInteger)characterIndexForPoint:(NSPoint)p { return NSNotFound; }
++- (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRangePointer)actual {
++  if (range.location >= self.preedit.length) return nil;
++  range.length = MIN(range.length, self.preedit.length - range.location);
++  if (actual) *actual = range;
++  return [[NSAttributedString alloc] initWithString:[self.preedit substringWithRange:range]];
++}
++- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actual {
++  WsdScale scale = self.ww.pointerScale;
++  NSPoint p = NSMakePoint(self.caret.x / scale.x, self.bounds.size.height - self.caret.y / scale.y);
++  if (!self.hasCaret || !NSPointInRect(p, self.bounds)) p = NSMakePoint(NSMidX(self.bounds), 44);
++  if (actual) *actual = self.selection;
++  return [self.window convertRectToScreen:[self convertRect:NSMakeRect(p.x, p.y, 1, 18) toView:nil]];
++}
++- (void)setMarkedText:(id)value selectedRange:(NSRange)selection replacementRange:(NSRange)replace {
++  if (!self.imeEnabled) return;
++  NSString *text = [value isKindOfClass:NSAttributedString.class] ? [value string] : value;
++  NSString *old = self.preedit ?: @"";
++  if (replace.location == NSNotFound) replace = NSMakeRange(0, old.length);
++  if (replace.location > old.length || replace.length > old.length - replace.location) return;
++  self.preedit = [old stringByReplacingCharactersInRange:replace withString:text];
++  NSUInteger start = replace.location + MIN(selection.location, text.length);
++  self.selection = NSMakeRange(start, MIN(selection.length, self.preedit.length - start));
++  [self sendIME:self.preedit commit:NO];
++  [self.inputContext invalidateCharacterCoordinates];
++}
++- (void)insertText:(id)value replacementRange:(NSRange)replace {
++  if (!self.imeEnabled) return;
++  NSString *text = [value isKindOfClass:NSAttributedString.class] ? [value string] : value;
++  self.preedit = nil;
++  self.selection = NSMakeRange(0, 0);
++  [self sendIME:text commit:text.length != 0];
++}
++- (void)unmarkText {
++  if (self.hasMarkedText) [self insertText:self.preedit replacementRange:self.markedRange];
++}
++- (void)doCommandBySelector:(SEL)selector { self.imeCommand = YES; }
++
++- (BOOL)handleIME:(NSEvent *)e {
++  if (!self.imeEnabled || g_injecting || g_headless ||
++      (e.modifierFlags & (NSEventModifierFlagControl | NSEventModifierFlagCommand))) return NO;
++  if (!self.hasMarkedText) {
++    if (e.keyCode == kVK_Return || e.keyCode == kVK_ANSI_KeypadEnter || e.keyCode == kVK_Escape) {
++      [self enableIME:NO];
++      return NO;
++    }
++    if (e.keyCode == kVK_Tab || e.keyCode == kVK_Delete || e.keyCode == kVK_ForwardDelete ||
++        (e.modifierFlags & NSEventModifierFlagFunction)) return NO;
++    TISInputSourceRef source = TISCopyCurrentKeyboardInputSource();
++    if (!source) return NO;
++    CFStringRef type = TISGetInputSourceProperty(source, kTISPropertyInputSourceType);
++    BOOL layout = type && CFEqual(type, kTISTypeKeyboardLayout);
++    CFRelease(source);
++    if (layout) return NO;
++  }
++  self.imeCommand = NO;
++  return [self.inputContext handleEvent:e] && !self.imeCommand;
++}
++
++- (void)switchInputSource:(id)sender {
++  if (!cycle_input_source(self.inputContext)) NSBeep();
++}
++- (void)keyDown:(NSEvent *)e {
++  [self releaseMissingModifiers:e.modifierFlags];
++  if (!g_injecting) {
++    if (!e.isARepeat) [self.imeKeys removeIndex:e.keyCode];
++    if ([self handleIME:e]) {
++      if (!self.imeKeys) self.imeKeys = [NSMutableIndexSet indexSet];
++      [self.imeKeys addIndex:e.keyCode];
++      return;
++    }
++    if ([self.imeKeys containsIndex:e.keyCode]) return;
++  }
++  [self key:e down:YES];
++}
++- (void)keyUp:(NSEvent *)e {
++  [self releaseMissingModifiers:e.modifierFlags];
++  if (!g_injecting && [self.imeKeys containsIndex:e.keyCode]) {
++    [self.imeKeys removeIndex:e.keyCode];
++    return;
++  }
++  [self key:e down:NO];
++}
+ - (void)flagsChanged:(NSEvent *)e {
+   NSEventModifierFlags bit = 0;
+   switch (e.keyCode) {
+@@ -1312,12 +1469,16 @@ static CAMetalLayer *make_metal_layer(void) {
+   case kVK_Function: bit = NSEventModifierFlagFunction; break;
+   default: return;
+   }
++  /* The idle check may already have sent this release. */
++  if (!g_injecting && (bit == NSEventModifierFlagControl || bit == NSEventModifierFlagOption) &&
++      !(e.modifierFlags & bit) && ![self.ww.heldKeys containsIndex:e.keyCode]) return;
+   struct wsd_ev_key k = {self.ww.windowId, ((e.modifierFlags & bit) ? WSD_KEY_DOWN : 0) | [self synth], e.keyCode,
+                          (uint32_t)(e.modifierFlags >> 16), [self evNs:e]};
+   [self.ww noteKey:e.keyCode down:(e.modifierFlags & bit) != 0];
+   [self.ww sendEvent:WSD_EV_KEY payload:&k len:sizeof(k) extra:nil];
+ }
+ - (void)button:(NSEvent *)e which:(uint32_t)b down:(BOOL)down {
++  [self releaseMissingModifiers:e.modifierFlags];
+   struct wsd_ev_button m = {self.ww.windowId, b, down, (uint32_t)(e.modifierFlags >> 16), 0, 0, [self evNs:e]};
+   [self pixelPoint:e x:&m.x y:&m.y];
+   [self.ww sendEvent:WSD_EV_BUTTON payload:&m len:sizeof(m) extra:nil];
+@@ -1504,6 +1665,8 @@ static CAMetalLayer *make_metal_layer(void) {
+     g_relative_global = NO;
+     LOG("window %u: focus lost, relative mouse suspended", self.windowId);
+   }
++  [self.view enableIME:NO];
++  [self.view.imeKeys removeAllIndexes];
+   [self releaseHeldKeys];
+   struct wsd_window_flag f = {self.windowId, 0};
+   [self sendEvent:WSD_EV_FOCUS payload:&f len:sizeof(f) extra:nil];
+@@ -2953,10 +3116,15 @@ static void maybe_apply_app_icon(WsdClient *client) {
+   switch (type) {
+   case WSD_HELLO: {
+     NEED(wsd_hello);
++    uint32_t caps = 0;
++    if (n >= sizeof(*m) + sizeof(caps)) memcpy(&caps, d + sizeof(*m), sizeof(caps));
++    caps &= WSD_CAP_IME;
++    self.imeCapable = caps != 0;
+     struct wsd_hello_reply r = display_info();
+     g_display = r;
+     LOG("client %d hello version %u", self.pid, m->version);
+-    [self send:WSD_EV_HELLO payload:&r len:sizeof(r) extra:nil];
++    NSData *reply = self.imeCapable ? [NSData dataWithBytes:&caps length:sizeof(caps)] : nil;
++    [self send:WSD_EV_HELLO payload:&r len:sizeof(r) extra:reply];
+     push_clipboard_to_client(self);
+     break;
+   }
+@@ -3347,6 +3515,18 @@ static void maybe_apply_app_icon(WsdClient *client) {
+     set_display_mode(self, m->width_px, m->height_px);
+     break;
+   }
++  case WSD_IME_STATE: {
++    NEED(wsd_ime_state);
++    WsdView *view = self.windows[@(m->window_id)].view;
++    if (!self.imeCapable || !view) break;
++    if (m->action == WSD_IME_CARET) {
++      view.caret = NSMakePoint(m->x, m->y);
++      view.hasCaret = YES;
++      if (view.hasMarkedText) [view.inputContext invalidateCharacterCoordinates];
++    } else if (m->action == WSD_IME_OPEN || m->action == WSD_IME_CLOSE)
++      [view enableIME:m->action == WSD_IME_OPEN];
++    break;
++  }
+   case WSD_CLIPBOARD_SET: {
+     NSString *text = n ? [[NSString alloc] initWithBytes:d length:n encoding:NSUTF8StringEncoding] : @"";
+     if (text) {
+@@ -3670,6 +3850,12 @@ static void make_menu(void) {
+   BOOL fr = [NSLocale.preferredLanguages.firstObject hasPrefix:@"fr"];
+   NSMenu *bar = [NSMenu new], *menu = [[NSMenu alloc] initWithTitle:name];
+   NSMenuItem *item = [NSMenuItem new];
++  BOOL zh = [NSLocale.preferredLanguages.firstObject hasPrefix:@"zh-Hans"];
++  [menu addItemWithTitle:zh ? @"切换输入源" : (fr ? @"Changer de source de saisie" : @"Switch Input Source")
++                  action:@selector(switchInputSource:) keyEquivalent:@""];
++  [menu addItemWithTitle:zh ? @"原生输入法" : (fr ? @"Saisie native" : @"Native Text Input")
++                  action:@selector(toggleIME:) keyEquivalent:@"i"];
++  [menu addItem:NSMenuItem.separatorItem];
+   [menu addItemWithTitle:[(fr ? @"Masquer " : @"Hide ") stringByAppendingString:name] action:@selector(hide:)
+            keyEquivalent:@"h"];
+   [menu addItem:NSMenuItem.separatorItem];
+@@ -3939,6 +4125,10 @@ int main(int argc, char **argv) {
+     dispatch_source_set_timer(clip_timer, dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC),
+                               250 * NSEC_PER_MSEC, 50 * NSEC_PER_MSEC);
+     dispatch_source_set_event_handler(clip_timer, ^{
++      // Also recover if the player releases Ctrl and does not press another key.
++      NSView *view = NSApp.keyWindow.contentView;
++      if ([view isKindOfClass:WsdView.class])
++        [(WsdView *)view releaseMissingModifiers:NSEvent.modifierFlags];
+       sync_clipboard_if_changed(NO);
+     });
+     dispatch_resume(clip_timer);
+diff --git a/wsd/wsd_protocol.h b/wsd/wsd_protocol.h
+index 1d77b8e36b976529af8d19581c3c1a3d21acfb35..0671d01d5fde5fb7e7c1c3a0be2bdc839da386c7 100644
+--- a/wsd/wsd_protocol.h
++++ b/wsd/wsd_protocol.h
+@@ -59,6 +59,7 @@ enum {
+   WSD_AUDIO_OPEN_INPUT = 34, /* wsd_audio_open + 1 fd: an input stream (the default microphone) writing a shared ring */
+   WSD_SET_DISPLAY_MODE = 35, /* wsd_display_mode: the size the client's game switched the display to, see PROTOCOL.md */
+   WSD_CLIPBOARD_SET = 36,    /* UTF-8 text: update the Mac's general pasteboard from the Windows clipboard */
++  WSD_IME_STATE = 37,        /* wsd_ime_state */
+ };
+ 
+ /* server -> client */
+@@ -82,6 +83,7 @@ enum {
+   WSD_EV_DISPLAY = 117,    /* wsd_hello_reply: the main screen changed (size, scale, refresh rate or work area) */
+   WSD_EV_APP_DEACTIVATED = 118, /* no payload: another app became the active one (Cmd-Tab, a click, a link opened) */
+   WSD_EV_CLIPBOARD = 119,       /* UTF-8 text: the Mac's general pasteboard changed */
++  WSD_EV_IME = 120,            /* wsd_ev_ime + UTF-16LE, no terminator */
+ };
+ 
+ enum { WSD_FMT_BGRA8 = 1, WSD_FMT_RGBA8 = 2, WSD_FMT_RGB10A2 = 3 };
+@@ -102,6 +104,11 @@ enum {
+ enum { WSD_KEY_DOWN = 1u << 0, WSD_KEY_REPEAT = 1u << 1, WSD_KEY_ISO = 1u << 2, WSD_KEY_SYNTHETIC = 1u << 31 };
+ 
+ struct wsd_hello { uint32_t version, client_pid; };
++/* Optional uint32_t flags appended to HELLO and acknowledged in EV_HELLO. Old clients get raw keys only. */
++enum { WSD_CAP_IME = 1 };
++enum { WSD_IME_CLOSE, WSD_IME_OPEN, WSD_IME_CARET };
++struct wsd_ime_state { uint32_t window_id, action; int32_t x, y; };
++struct wsd_ev_ime { uint32_t window_id, commit, start, end; };
+ struct wsd_hello_reply {
+   uint32_t version, server_pid;
+   uint32_t display_width_px, display_height_px; /* main screen, pixels at the effective scale */
+@@ -266,6 +273,8 @@ struct wsd_ev_error { uint32_t request_type; int32_t code; };
+ #endif
+ WSD_ASSERT_SIZE(wsd_hdr, 8);
+ WSD_ASSERT_SIZE(wsd_hello_reply, 48);
++WSD_ASSERT_SIZE(wsd_ime_state, 16);
++WSD_ASSERT_SIZE(wsd_ev_ime, 16);
+ WSD_ASSERT_SIZE(wsd_display_mode, 8);
+ WSD_ASSERT_SIZE(wsd_window_create, 16);
+ WSD_ASSERT_SIZE(wsd_cursor_clip, 24);
