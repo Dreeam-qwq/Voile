@@ -1,0 +1,51 @@
+name: FX Linux Camera
+on:
+  push:
+    branches: [dev/camera]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fx-camera-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  overlay:
+    runs-on: xcode-27
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install host tools
+        run: |
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          arch -x86_64 /usr/bin/true
+          brew install bison meson ninja pkgconf glib xz
+          df -h .
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/downloads
+          key: camera-downloads-${{ runner.arch }}-${{ hashFiles('sources.json') }}
+      - name: Prepare pinned FX sources and build tools
+        run: |
+          bash dev/camera/prepare.sh
+          ./scripts/build.sh --linux-tools
+      - name: Cross-build Linux Wine, Steam bridge and GStreamer
+        run: |
+          ./scripts/build-linux.sh --camera-overlay > build/linux-build.log 2>&1 || {
+            tail -100 build/linux-build.log
+            exit 1
+          }
+      - name: Verify and package the stripped overlay and corresponding source
+        run: bash dev/camera/package.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Voile-FX-Camera-${{ github.sha }}
+          path: build/camera-dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

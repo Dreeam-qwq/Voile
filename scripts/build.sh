@@ -632,6 +632,18 @@ build_d3dmetal() {
 }
 
 build_toolchain
+# A Linux-only build needs Wine's host tools, not a second macOS engine.
+if [[ ${1:-} == --linux-tools ]]; then
+    build_proton_sources
+    mkdir -p "$OBJECTS/wine"
+    cd "$OBJECTS/wine"
+    "$WINE_SOURCES/configure" --build=x86_64-apple-darwin --host=x86_64-apple-darwin \
+        --enable-archs=i386,x86_64 --disable-tests --without-x --without-gstreamer \
+        --without-freetype --without-gnutls --without-sdl --without-vulkan \
+        CC="clang -arch x86_64" CXX="clang++ -arch x86_64"
+    make -j"$JOBS" __tooldeps__
+    exit 0
+fi
 build_sources
 build_proton_sources
 build_freetype

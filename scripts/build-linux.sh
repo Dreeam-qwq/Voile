@@ -83,10 +83,12 @@ stamp() {
 }
 
 [[ -f "$WINE_SOURCES/configure" ]] || fail "The wine submodule is missing: git submodule update --init"
-[[ -f "$LKD_SOURCES/fex/CMakeLists.txt" && -f "$NEPTUNE_SOURCES/scripts/build-server.sh" ]] ||
-    fail "The voile-lkd and neptune submodules are missing: git submodule update --init --recursive"
-[[ -f "$DXMT_SOURCES/meson.build" && -f "$DXMT_SOURCES/include/native/directx/dxgi.h" ]] ||
-    fail "The dxmt submodule is missing: git submodule update --init dxmt, then in dxmt: git submodule update --init include/native/directx"
+if [[ ${1:-} != --camera-overlay ]]; then
+    [[ -f "$LKD_SOURCES/fex/CMakeLists.txt" && -f "$NEPTUNE_SOURCES/scripts/build-server.sh" ]] ||
+        fail "The voile-lkd and neptune submodules are missing: git submodule update --init --recursive"
+    [[ -f "$DXMT_SOURCES/meson.build" && -f "$DXMT_SOURCES/include/native/directx/dxgi.h" ]] ||
+        fail "The dxmt submodule is missing: git submodule update --init dxmt, then in dxmt: git submodule update --init include/native/directx"
+fi
 [[ -x "$WINE_TOOLS/tools/winebuild/winebuild" && -x "$MINGW/bin/ld.lld" && -f "$WORK/stamps/proton-sources" ]] ||
     fail "Build the macOS runtime first (./scripts/build.sh): its Wine tools and llvm-mingw build this one"
 
@@ -595,6 +597,15 @@ build_stage() {
 
 build_zig
 build_archives
+if [[ ${1:-} == --camera-overlay ]]; then
+    # Reuse the installed FX engine, guest and graphics stack.
+    build_sysroot
+    build_wine
+    build_steam
+    mkdir -p "$STAGE/root/usr/lib/x86_64-linux-gnu"/{gstreamer-1.0,gstreamer1.0/gstreamer-1.0}
+    stage_gstreamer
+    exit 0
+fi
 build_lkd
 build_neptune
 build_dxmt
