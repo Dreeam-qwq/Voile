@@ -34,6 +34,7 @@ jobs:
         run: |
           bash dev/camera/prepare.sh
           ./scripts/build.sh --linux-tools
+          bash dev/camera/package.sh --preflight
       - name: Cross-build Linux Wine, Steam bridge and GStreamer
         run: |
           set -o pipefail
