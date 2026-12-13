@@ -36,7 +36,9 @@ jobs:
           ./scripts/build.sh --linux-tools
       - name: Cross-build Linux Wine, Steam bridge and GStreamer
         run: |
-          ./scripts/build-linux.sh --camera-overlay > build/linux-build.log 2>&1 || {
+          set -o pipefail
+          ./scripts/build-linux.sh --camera-overlay 2>&1 | tee build/linux-build.log |
+            awk '/^==>/ || NR % 10000 == 0 {print NR, substr($0, 1, 150); fflush()}' || {
             grep -iE 'error:|fatal:|undefined reference|make.*\*\*\*' build/linux-build.log | tail -30 || true
             tail -40 build/linux-build.log
             exit 1

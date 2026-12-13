@@ -634,17 +634,25 @@ build_d3dmetal() {
 build_toolchain
 # A Linux-only build needs Wine's host tools, not a second macOS engine.
 if [[ ${1:-} == --linux-tools ]]; then
+    build_sources
+    build_freetype
     build_proton_sources
     mkdir -p "$OBJECTS/wine"
     cd "$OBJECTS/wine"
     "$WINE_SOURCES/configure" --build=x86_64-apple-darwin --host=x86_64-apple-darwin \
         --enable-archs=i386,x86_64 --disable-tests --without-x --without-gstreamer \
-        --without-freetype --without-gnutls --without-sdl --without-vulkan \
-        CC="clang -arch x86_64" CXX="clang++ -arch x86_64"
+        --with-freetype --without-gnutls --without-sdl --without-vulkan \
+        CC="clang -arch x86_64" CXX="clang++ -arch x86_64" \
+        LDFLAGS="-Wl,-rpath,$FREETYPE_PREFIX/lib" \
+        FREETYPE_CFLAGS="-I$FREETYPE_PREFIX/include/freetype2" \
+        FREETYPE_LIBS="-L$FREETYPE_PREFIX/lib -lfreetype"
     # wrc looks for locale and codepage tables beside the host tools, not
     # in the Linux object tree where the resources are being compiled.
     make -j"$JOBS" __tooldeps__ nls/all
     test -s nls/locale.nls && test -s nls/c_1252.nls || fail "Missing host Wine NLS tables"
+    # Exercise the same generator and codepage used by the Linux font build.
+    tools/sfnt2fon/sfnt2fon -q -o "$WORK/test.fon" "$WINE_SOURCES/fonts/courier.ttf" -d 128 13,1255,8
+    test -s "$WORK/test.fon"
     exit 0
 fi
 build_sources
