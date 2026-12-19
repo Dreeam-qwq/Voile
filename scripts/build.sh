@@ -644,6 +644,10 @@ build_freetype
 build_gnutls
 build_gstreamer
 build_llvm
+# Let FX CI save the dependency cache even if a later engine build fails.
+if [[ ${1:-} == --deps-only ]]; then
+    exit 0
+fi
 build_wine
 lay_gstreamer
 build_dxmt

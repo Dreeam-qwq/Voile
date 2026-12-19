@@ -38,16 +38,33 @@ for repository in "$RUNTIME" "$RUNTIME/wine" "$RUNTIME/voile-lkd" "$RUNTIME/nept
     [[ -z "$(git -C "$repository" status --porcelain)" ]] || fail "$repository has uncommitted changes"
 done
 
+# Time completed stages without wrapping the commands or changing error handling.
+stage_start=$SECONDS
+stage_done() {
+    local elapsed=$((SECONDS - stage_start))
+    echo "==> $1: ${elapsed}s"
+    if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+        printf -- '- %s: %dm %02ds\n' "$1" "$((elapsed / 60))" "$((elapsed % 60))" >> "$GITHUB_STEP_SUMMARY"
+    fi
+    stage_start=$SECONDS
+}
+
+xz_level=-9
 "$RUNTIME/scripts/build.sh"
+stage_done "Rosetta"
 LINUX_WINE="$RUNTIME/wine"
 if [[ ${2:-} == --fx ]]; then
+    xz_level=-3
     LINUX_WINE="$WORK/fx/wine"
     "$RUNTIME/scripts/build.sh" --linux-tools --fx
+    stage_done "FX Wine host tools"
     "$RUNTIME/scripts/build-linux.sh" --fx
 else
     "$RUNTIME/scripts/build-linux.sh"
 fi
+stage_done "Linux"
 "$RUNTIME/scripts/build-mach9.sh"
+stage_done "Mach9"
 
 # The build keeps its debug information for development. Without it, the
 # runtime shrinks from about 1 GB to 400 MB. Mach-O files lose their debug map,
@@ -272,11 +289,13 @@ if [[ ${2:-} == --fx ]]; then
         test -s "$PACKAGE/linux/wine/lib/wine/$arch-windows/mf.dll"
     done
 fi
-# macOS's tar compresses on one core, whatever its xz:threads option says. xz
-# uses every core, for an archive about 3% larger.
+stage_done "Assembly and stripping"
+# Use parallel xz for both formats, with faster compression for FX builds.
 COPYFILE_DISABLE=1 tar --create --no-mac-metadata --no-xattrs --uid 0 --gid 0 --numeric-owner \
-    --file - -C "$WORK/package" "$NAME" | xz -9 -T0 > "$ARCHIVE"
+    --file - -C "$WORK/package" "$NAME" | xz "$xz_level" -T0 > "$ARCHIVE"
+stage_done "Compression (xz $xz_level)"
 (cd "$RELEASE" && shasum -a 256 "$NAME.tar.xz" > "$NAME.tar.xz.sha256")
 echo "==> Checking the archive"
 verify
+stage_done "Checksum and smoke tests"
 echo "Runtime archive: $ARCHIVE ($(du -h "$ARCHIVE" | cut -f1))"

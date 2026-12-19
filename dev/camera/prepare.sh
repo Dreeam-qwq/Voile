@@ -27,7 +27,7 @@ if [[ ${1:-} == --full ]]; then
     for bins in fex-gcc-target-tests-bins fex-gvisor-tests-bins fex-posixtest-bins; do
         git -C voile-lkd/fex config "submodule.External/$bins.update" none
     done
-    git -C voile-lkd/fex submodule update --init --recursive --depth 1
+    git -C voile-lkd/fex submodule update --init --recursive --depth 1 --jobs 4
     exit 0
 fi
 MACOSX_DEPLOYMENT_TARGET=26.0 bash voile-lkd/wsd/build.sh

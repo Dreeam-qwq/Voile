@@ -6,7 +6,7 @@ This repository holds the recipe that builds the runtime from its pinned sources
 
 ## FX builds
 
-On `Dreeam-qwq/Voile:dev/fx`, [fx.yml](.github/workflows/fx.yml) builds and tests
+On `Dreeam-qwq/Voile:dev/dreeam`, [dev-build.yml](.github/workflows/dev-build.yml) builds and tests
 a full archive on each push. It preserves the pinned macOS Wine and Mach9
 sources. For Linux it prepares the paired FX Wine and voile-lkd sources in
 `build/fx` with the camera, IME and audio renderer patches, builds GStreamer

@@ -1,28 +1,35 @@
-name: Voile FX
+name: Dev Build
 on:
   push:
-    branches: [dev/fx]
+    branches: [dev/dreeam]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: voile-fx-${{ github.ref }}
+  group: dev-build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    if: github.repository == 'Dreeam-qwq/Voile' && github.ref == 'refs/heads/dev/fx'
+    if: github.repository == 'Dreeam-qwq/Voile' && github.ref == 'refs/heads/dev/dreeam'
     runs-on: xcode-27
     timeout-minutes: 360
+    env:
+      DEPS_PATHS: |
+        build/deps
+        build/stamps/freetype
+        build/stamps/gnutls
+        build/stamps/gstreamer
+        build/stamps/llvm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - name: Prepare pinned engines and apply the FX patches
         run: |
-          git submodule update --init --depth 1 wine neptune dxmt
+          git submodule update --init --depth 1 --jobs 4 wine neptune dxmt
           git -C dxmt submodule update --init --depth 1 include/native/directx
           bash dev/camera/prepare.sh --full
       - name: Install build tools
@@ -30,12 +37,35 @@ jobs:
           arch -x86_64 /usr/bin/true
           brew install bison meson ninja pkgconf llvm@15 zstd xz jq
           xcodebuild -downloadComponent MetalToolchain
+          echo "XCODE_BUILD=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_ENV"
           python3 -m venv build/pyenv
           build/pyenv/bin/pip install --quiet mako pyyaml packaging cmake
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Restore verified source downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: build/downloads
           key: fx-downloads-${{ hashFiles('sources.json') }}
+          restore-keys: fx-downloads-
+      # Only reuse binaries with the same toolchain and recipe. build.sh
+      # checks each stamp when a different sources.json matches the prefix.
+      - name: Restore macOS build dependencies
+        id: deps
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ env.DEPS_PATHS }}
+          key: fx-deps-${{ runner.arch }}-${{ env.XCODE_BUILD }}-${{ hashFiles('scripts/build.sh', 'scripts/download.sh', 'patches/**') }}-${{ hashFiles('sources.json') }}
+          restore-keys: fx-deps-${{ runner.arch }}-${{ env.XCODE_BUILD }}-${{ hashFiles('scripts/build.sh', 'scripts/download.sh', 'patches/**') }}-
+      - name: Build FreeType, GnuTLS, GStreamer and LLVM
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: |
+          PATH="$PWD/build/pyenv/bin:$PATH" ./scripts/build.sh --deps-only
+          echo "macOS dependency preparation: ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"
+      - name: Save dependencies before building Wine
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ env.DEPS_PATHS }}
+          key: ${{ steps.deps.outputs.cache-primary-key }}
       - name: Package and smoke-test Rosetta, Linux FX and Mach9
         run: |
           version=$(jq -er '[.releases[] | select(.withdrawn | not)][0].version' voile-feed.json)
@@ -68,5 +98,5 @@ jobs:
           gh release create "fx-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
             --title "Voile FX ${GITHUB_SHA:0:12}" \
-            --notes "Full dev/fx runtime from $GITHUB_SHA (Rosetta, Linux FX and Mach9)." \
+            --notes "Full dev/dreeam runtime from $GITHUB_SHA (Rosetta, Linux FX and Mach9)." \
             voile-*.tar.xz voile-*.tar.xz.sha256
