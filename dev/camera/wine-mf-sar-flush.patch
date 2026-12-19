@@ -1,0 +1,27 @@
+From: Dreeam <61569423+Dreeam-qwq@users.noreply.github.com>
+Subject: [PATCH] mf/sar: Do not reset a missing audio client on flush.
+
+A flush after the renderer shut down, or before it had an audio client,
+called IAudioClient_Reset on NULL and crashed the work queue thread.
+VRChat's AVPro player hit it in audio_renderer_stream_Flush through
+session_flush_sinks during HLS playback.
+
+Backport of upstream Wine 53b53452 and 37fd158b (Conor McCarthy), which
+move the reset into the active-state branch and check the client first.
+---
+diff --git a/dlls/mf/sar.c b/dlls/mf/sar.c
+index 19e4eeda6b7281627f64385cbb23c7df7a8064cd..01ef77903dee3a92a6055b82ca97150a11b79f13 100644
+--- a/dlls/mf/sar.c
++++ b/dlls/mf/sar.c
+@@ -1456,8 +1456,8 @@ static HRESULT WINAPI audio_renderer_stream_Flush(IMFStreamSink *iface)
+             }
+             release_pending_object(obj);
+         }
++        renderer->queued_frames = 0;
++        if (renderer->audio_client && FAILED(hr = IAudioClient_Reset(renderer->audio_client)))
++            WARN("Failed to reset audio client, hr %#lx.\n", hr);
+     }
+-    renderer->queued_frames = 0;
+-    if (FAILED(hr = IAudioClient_Reset(renderer->audio_client)))
+-        WARN("Failed to reset audio client, hr %#lx.\n", hr);
+     LeaveCriticalSection(&renderer->cs);
