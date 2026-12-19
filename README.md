@@ -4,6 +4,21 @@
 
 This repository holds the recipe that builds the runtime from its pinned sources, and publishes it as releases. Obelisk downloads the release it pins with the first Windows game: players never need anything from here.
 
+## FX builds
+
+On `Dreeam-qwq/Voile:dev/fx`, [fx.yml](.github/workflows/fx.yml) builds and tests
+a full archive on each push. It preserves the pinned macOS Wine and Mach9
+sources. For Linux it prepares the paired FX Wine and voile-lkd sources in
+`build/fx` with the camera, IME and audio renderer patches, builds GStreamer
+1.28.10 and includes the pinned streaming plugins. The separate camera overlay
+workflow is not needed for this archive.
+
+A successful build publishes a prerelease tagged `fx-<run-id>-<attempt>` on
+the exact commit, not on main. The version in `runtime.json` is the upstream
+base version. Obelisk FX pins the commit and archive SHA-256 to distinguish
+different builds of that version. Do not replace published assets or remove
+releases still used by an app build.
+
 ## Contents
 
 - [What is inside](#what-is-inside)

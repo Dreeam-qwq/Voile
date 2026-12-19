@@ -22,6 +22,11 @@ OBJECTS="$LINUX/obj/wine"
 STAGE="$LINUX/stage"
 MINGW="$WORK/toolchain/llvm-mingw"
 WINE_TOOLS="$WORK/obj/wine"
+if [[ ${1:-} == --fx ]]; then
+    WINE_SOURCES="$WORK/fx/wine"
+    WINE_TOOLS="$WORK/fx/obj/wine"
+    LKD_SOURCES="$WORK/fx/voile-lkd"
+fi
 PROTON_SOURCES="$WORK/src-proton"
 # At most 4 jobs: the Linux engine work keeps this rule for the whole machine.
 JOBS=4

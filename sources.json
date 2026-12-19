@@ -1,4 +1,8 @@
 {
+  "fx-rtsp": {
+    "url": "https://github.com/SpecialOperations/voile-lkd/releases/download/v0.1.14-metalfx/gst-rtsp-root-x86_64.tar.gz",
+    "sha256": "18b43c40335c67d4046500e277b683846261e22c283fbd0eedae693d4783590f"
+  },
   "crossover": {
     "url": "https://media.codeweavers.com/pub/crossover/source/crossover-sources-26.3.0.tar.gz",
     "sha256": "ac99c8ca4b3848f3e81784135f023df266b61c2345726ea55a50b3e030dd6872"

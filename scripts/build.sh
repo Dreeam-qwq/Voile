@@ -613,6 +613,10 @@ build_d3dmetal() {
 build_toolchain
 # A Linux-only build needs Wine's host tools, not a second macOS engine.
 if [[ ${1:-} == --linux-tools ]]; then
+    if [[ ${2:-} == --fx ]]; then
+        WINE_SOURCES="$WORK/fx/wine"
+        OBJECTS="$WORK/fx/obj"
+    fi
     build_sources
     build_freetype
     build_proton_sources

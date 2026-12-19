@@ -4,6 +4,7 @@
 set -euo pipefail
 RUNTIME="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$RUNTIME/build"
+DOWNLOADS="$WORK/downloads"
 VERSION="${1:-}"
 NAME="voile-$VERSION"
 PACKAGE="$WORK/package/$NAME"
@@ -18,9 +19,7 @@ fail() {
     exit 1
 }
 
-field() {
-    plutil -extract "$1.$2" raw -o - "$RUNTIME/sources.json"
-}
+source "$RUNTIME/scripts/download.sh"
 
 download() {
     echo "$WORK/downloads/$(basename "$(field "$1" url)")"
@@ -40,7 +39,14 @@ for repository in "$RUNTIME" "$RUNTIME/wine" "$RUNTIME/voile-lkd" "$RUNTIME/nept
 done
 
 "$RUNTIME/scripts/build.sh"
-"$RUNTIME/scripts/build-linux.sh"
+LINUX_WINE="$RUNTIME/wine"
+if [[ ${2:-} == --fx ]]; then
+    LINUX_WINE="$WORK/fx/wine"
+    "$RUNTIME/scripts/build.sh" --linux-tools --fx
+    "$RUNTIME/scripts/build-linux.sh" --fx
+else
+    "$RUNTIME/scripts/build-linux.sh"
+fi
 "$RUNTIME/scripts/build-mach9.sh"
 
 # The build keeps its debug information for development. Without it, the
@@ -83,6 +89,12 @@ add_d3dmetal() {
 add_linux() {
     local linux="$PACKAGE/linux"
     cp -cR "$WORK/linux/stage" "$linux"
+    if [[ "$LINUX_WINE" != "$RUNTIME/wine" ]]; then
+        # Additional streaming plugins only, never overlay the built Wine or GStreamer core.
+        local archive
+        archive="$(fetch fx-rtsp)"
+        tar -xzf "$archive" -C "$linux/root"
+    fi
     rm -rf "$linux/wine/share/man"
     find "$linux/wine/lib/wine" -type f \( -path '*-windows/*' -o -path '*-unix/*' \) -print0 |
         xargs -0 -n 64 -P "$JOBS" "$STRIP" --strip-debug
@@ -168,6 +180,7 @@ write_manifest() {
   "d3dmetal": "$(cat "$WORK/d3dmetal/VERSION")",
   "mach9": "$(basename "$(dirname "$(field mach9 url)")")",
   "linux": {
+    "voile-wine": "$(git -C "$LINUX_WINE" rev-parse HEAD)",
     "voile-lkd": "$(plutil -extract voile-lkd raw -o - "$WORK/linux/lkd/VERSION.json")",
     "fex": "$(plutil -extract fex raw -o - "$WORK/linux/lkd/VERSION.json")",
     "neptune": "$(plutil -extract neptune raw -o - "$WORK/linux/neptune/VERSION.json")",
@@ -250,6 +263,15 @@ cp -cR "$WORK/mach9/stage" "$PACKAGE/arm64"
 check_weak_imports
 copy_licenses
 write_manifest
+if [[ ${2:-} == --fx ]]; then
+    jq -e --arg sha "$(git -C "$RUNTIME" rev-parse HEAD)" '
+        .voile == $sha and .linux.camera.protocol == 1 and
+        (.linux.camera.sha256 | length == 4) and .linux.gstreamer == "1.28.10"
+    ' "$PACKAGE/runtime.json" >/dev/null
+    for arch in x86_64 i386; do
+        test -s "$PACKAGE/linux/wine/lib/wine/$arch-windows/mf.dll"
+    done
+fi
 # macOS's tar compresses on one core, whatever its xz:threads option says. xz
 # uses every core, for an archive about 3% larger.
 COPYFILE_DISABLE=1 tar --create --no-mac-metadata --no-xattrs --uid 0 --gid 0 --numeric-owner \

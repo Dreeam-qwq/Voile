@@ -1,0 +1,72 @@
+name: Voile FX
+on:
+  push:
+    branches: [dev/fx]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: voile-fx-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.repository == 'Dreeam-qwq/Voile' && github.ref == 'refs/heads/dev/fx'
+    runs-on: xcode-27
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Prepare pinned engines and apply the FX patches
+        run: |
+          git submodule update --init --depth 1 wine neptune dxmt
+          git -C dxmt submodule update --init --depth 1 include/native/directx
+          bash dev/camera/prepare.sh --full
+      - name: Install build tools
+        run: |
+          arch -x86_64 /usr/bin/true
+          brew install bison meson ninja pkgconf llvm@15 zstd xz jq
+          xcodebuild -downloadComponent MetalToolchain
+          python3 -m venv build/pyenv
+          build/pyenv/bin/pip install --quiet mako pyyaml packaging cmake
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: build/downloads
+          key: fx-downloads-${{ hashFiles('sources.json') }}
+      - name: Package and smoke-test Rosetta, Linux FX and Mach9
+        run: |
+          version=$(jq -er '[.releases[] | select(.withdrawn | not)][0].version' voile-feed.json)
+          PATH="$PWD/build/pyenv/bin:$PATH" ./scripts/package.sh "$version" --fx
+          cd build/release
+          shasum -a 256 -c "voile-$version.tar.xz.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: runtime
+          path: build/release/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: runtime
+      - name: Publish a separate prerelease for this build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c voile-*.tar.xz.sha256
+          gh release create "fx-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Voile FX ${GITHUB_SHA:0:12}" \
+            --notes "Full dev/fx runtime from $GITHUB_SHA (Rosetta, Linux FX and Mach9)." \
+            voile-*.tar.xz voile-*.tar.xz.sha256
