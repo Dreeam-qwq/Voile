@@ -1,6 +1,6 @@
 #!/bin/bash
-# Builds the runtime and the Linux engine's runtime, then packages them the way a release publishes them:
-# build/release/voile-<version>.tar.xz, with the Linux engine's runtime in its linux folder, and its SHA-256.
+# One Voile archive for all three engines, with the Linux engine in linux/
+# and Mach9 in arm64/, plus the archive's SHA-256.
 set -euo pipefail
 RUNTIME="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$RUNTIME/build"
@@ -41,6 +41,7 @@ done
 
 "$RUNTIME/scripts/build.sh"
 "$RUNTIME/scripts/build-linux.sh"
+"$RUNTIME/scripts/build-mach9.sh"
 
 # The build keeps its debug information for development. Without it, the
 # runtime shrinks from about 1 GB to 400 MB. Mach-O files lose their debug map,
@@ -60,9 +61,17 @@ strip_debug() {
 # its unix libraries link to libd3dshared.dylib, which strip would follow. Its
 # DLLs go in lib/d3dmetal, beside Wine's own, as DXMT's go in lib/dxmt: Obelisk
 # puts the folder of a game's graphics backend first in Wine's DLL search.
+#
+# D3DMetal has no d3d10core, and lib/dxmt comes after it for 32-bit programs,
+# so a 64-bit program found DXMT's. That one imports D3D11CoreCreateDevice,
+# which D3DMetal's d3d11 lacks, and Wine stopped the program, as it stopped
+# Rockstar's games. Wine's own d3d10core goes beside D3DMetal's DLLs, as in
+# CrossOver: it asks D3DMetal's dxgi, which refuses Direct3D 10 with an error
+# the program can handle.
 add_d3dmetal() {
     ditto "$WORK/d3dmetal/lib/external" "$PACKAGE/lib/external"
     ditto "$WORK/d3dmetal/lib/wine" "$PACKAGE/lib/d3dmetal"
+    cp "$PACKAGE/lib/wine/x86_64-windows/d3d10core.dll" "$PACKAGE/lib/d3dmetal/x86_64-windows/"
 }
 
 # The Linux engine's runtime: the engine, the render servers with DXMT and
@@ -157,6 +166,7 @@ write_manifest() {
   "dxmt": "$(git -C "$RUNTIME/dxmt" rev-parse HEAD)",
   "llvm": "$(basename "$(field llvm url)" .src.tar.xz | sed 's/^llvm-project-//')",
   "d3dmetal": "$(cat "$WORK/d3dmetal/VERSION")",
+  "mach9": "$(basename "$(dirname "$(field mach9 url)")")",
   "linux": {
     "voile-lkd": "$(plutil -extract voile-lkd raw -o - "$WORK/linux/lkd/VERSION.json")",
     "fex": "$(plutil -extract fex raw -o - "$WORK/linux/lkd/VERSION.json")",
@@ -186,6 +196,7 @@ verify() {
         [[ "$output" == *Windows* ]] || fail "$program did not run from the archive: $output"
     done
     env "$prefix" "$root/$NAME/bin/wineserver" -w
+    "$RUNTIME/tests/process-rules.sh" "$root/$NAME"
     # The first run creates the prefix, and wineboot's Wow64Install pass runs 32-bit code in it. The 32-bit cmd
     # runs Wine's i386 modules in a 64-bit process (new WoW64), which needs the engine to serve WoW64's int $0x80
     # set_thread_area and its mov to %fs in 64-bit code. If wineboot hangs, cmd still prints its version after
@@ -218,6 +229,7 @@ verify() {
         [[ "$output" == *Windows* ]] ||
             fail "$program did not run through the Linux engine from the archive: $output"
     done
+    "$RUNTIME/scripts/verify-mach9.sh" "$root/$NAME" "$root/arm64-prefix"
     rm -rf "$root"
 }
 
@@ -230,7 +242,11 @@ mkdir "$PACKAGE/steam"
 cp "$WORK/steam-windows/steamclient.dll" "$WORK/steam-windows/steamclient64.dll" "$PACKAGE/steam/"
 strip_debug
 add_d3dmetal
+"$RUNTIME/scripts/build-process-support.sh" "$PACKAGE"
 add_linux
+# Its minimum macOS is 27. The older systems checked below run the other
+# engines. Copy Mach9 with its symlinks, licences and signature intact.
+cp -cR "$WORK/mach9/stage" "$PACKAGE/arm64"
 check_weak_imports
 copy_licenses
 write_manifest

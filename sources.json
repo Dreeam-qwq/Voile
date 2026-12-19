@@ -7,6 +7,14 @@
     "url": "https://github.com/mstorsjo/llvm-mingw/releases/download/20260922/llvm-mingw-20260922-ucrt-macos-universal.tar.xz",
     "sha256": "52e5f5a7b131021d0c39a37a38fa380a1da7885cd04bd61afd0cd4ecfb8bc1f3"
   },
+  "mach9": {
+    "url": "https://github.com/athei/mach9/releases/download/v0.8.1/wine-v0.8.1-macos-arm64.tar.xz",
+    "sha256": "8919bf14223fe977c82be975122d651f3c5d4e9508d28d2f9ad1a7598b933a25"
+  },
+  "mach9-dev": {
+    "url": "https://github.com/athei/mach9/releases/download/v0.8.1/wine-v0.8.1-macos-arm64-dev.tar.xz",
+    "sha256": "7f54d2cf4fe665c07b5ed93a7cbeb1057517bff7c07b75627af0eda7bb4140a9"
+  },
   "proton": {
     "url": "https://github.com/ValveSoftware/Proton/archive/5b89db940e0ebe3a137a6009a3589232fe084c09.tar.gz",
     "sha256": "ead49324ae9490ca88c10655117c1d71d66b2c39f9772a097fb7d5ed39d04b8f"

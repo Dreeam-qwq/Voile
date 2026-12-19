@@ -14,6 +14,7 @@ fi
 rm -rf "$DESTINATION"
 mkdir -p "$(dirname "$DESTINATION")"
 cp -cR "$WORK/stage" "$DESTINATION"
+"$WORK/../scripts/build-process-support.sh" "$DESTINATION"
 if [[ -f "$WORK/d3dmetal/VERSION" ]]; then
     ditto "$WORK/d3dmetal/lib/external" "$DESTINATION/lib/external"
     ditto "$WORK/d3dmetal/lib/wine" "$DESTINATION/lib/d3dmetal"
@@ -27,4 +28,9 @@ echo "Wine runtime installed in $DESTINATION"
 if [[ -x "$WORK/linux/stage/wine/bin/wine" && -x "$WORK/linux/stage/engine/fexdarwin-run" ]]; then
     cp -cR "$WORK/linux/stage" "$DESTINATION/linux"
     echo "Linux engine runtime installed in $DESTINATION/linux"
+fi
+
+if [[ -x "$WORK/mach9/stage/bin/wine" ]]; then
+    cp -cR "$WORK/mach9/stage" "$DESTINATION/arm64"
+    echo "Mach9 runtime installed in $DESTINATION/arm64"
 fi
