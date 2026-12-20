@@ -49,22 +49,36 @@ stage_done() {
     stage_start=$SECONDS
 }
 
+phase=${3:-all}
 xz_level=-9
-"$RUNTIME/scripts/build.sh"
-stage_done "Rosetta"
 LINUX_WINE="$RUNTIME/wine"
 if [[ ${2:-} == --fx ]]; then
     xz_level=-3
     LINUX_WINE="$WORK/fx/wine"
-    "$RUNTIME/scripts/build.sh" --linux-tools --fx
-    stage_done "FX Wine host tools"
-    "$RUNTIME/scripts/build-linux.sh" --fx
-else
-    "$RUNTIME/scripts/build-linux.sh"
+elif [[ "$phase" != all ]]; then
+    fail "Split packaging is for FX builds only"
 fi
-stage_done "Linux"
-"$RUNTIME/scripts/build-mach9.sh"
-stage_done "Mach9"
+
+build_rosetta() {
+    "$RUNTIME/scripts/build.sh"
+    stage_done "Rosetta"
+}
+
+build_mach9() {
+    "$RUNTIME/scripts/build-mach9.sh"
+    stage_done "Mach9"
+}
+
+build_linux() {
+    if [[ "$LINUX_WINE" != "$RUNTIME/wine" ]]; then
+        "$RUNTIME/scripts/build.sh" --linux-tools --fx
+        stage_done "FX Wine host tools"
+        "$RUNTIME/scripts/build-linux.sh" --fx
+    else
+        "$RUNTIME/scripts/build-linux.sh"
+    fi
+    stage_done "Linux"
+}
 
 # The build keeps its debug information for development. Without it, the
 # runtime shrinks from about 1 GB to 400 MB. Mach-O files lose their debug map,
@@ -137,8 +151,8 @@ check_weak_imports() {
 # Windows and Linux, come with none. Those of LLVM and of GnuTLS's and
 # GStreamer's dependencies come from their downloads: the release workflow keeps
 # what those steps install, not their build folders.
-copy_licenses() {
-    local licenses="$PACKAGE/licenses"
+copy_macos_licenses() {
+    local licenses="$1" module
     mkdir -p "$licenses/d3dmetal"
     cp "$WORK/d3dmetal/License.rtf" "$WORK/d3dmetal/Acknowledgements.rtf" "$licenses/d3dmetal/"
     cp "$RUNTIME/wine/COPYING.LIB" "$licenses/wine.txt"
@@ -160,6 +174,10 @@ copy_licenses() {
     cp "$WORK/src-proton/lsteamclient/LICENSE" "$licenses/lsteamclient.txt"
     cp "$(download wine-mono-license)" "$licenses/wine-mono.txt"
     tar -xzOf "$(download proton)" '*/LICENSE.proton' > "$licenses/steam_helper.txt"
+}
+
+copy_linux_licenses() {
+    local licenses="$1" module
     mkdir -p "$licenses/linux"
     cp "$WORK"/linux/lkd/licenses/* "$WORK"/linux/neptune/licenses/* "$WORK"/linux/dxmt/licenses/* \
         "$WORK"/linux/d3dmetal-native/licenses/* "$licenses/linux/"
@@ -197,7 +215,7 @@ write_manifest() {
   "d3dmetal": "$(cat "$WORK/d3dmetal/VERSION")",
   "mach9": "$(basename "$(dirname "$(field mach9 url)")")",
   "linux": {
-    "voile-wine": "$(git -C "$LINUX_WINE" rev-parse HEAD)",
+    "voile-wine": "$linux_wine_commit",
     "voile-lkd": "$(plutil -extract voile-lkd raw -o - "$WORK/linux/lkd/VERSION.json")",
     "fex": "$(plutil -extract fex raw -o - "$WORK/linux/lkd/VERSION.json")",
     "neptune": "$(plutil -extract neptune raw -o - "$WORK/linux/neptune/VERSION.json")",
@@ -263,6 +281,50 @@ verify() {
     rm -rf "$root"
 }
 
+# CI builds the engines on separate Macs. Transfer only installed files,
+# licensing, manifest inputs and the tools used by the final smoke tests.
+# Tar preserves executable bits and symlinks that Actions artifacts lose.
+case "$phase" in
+    macos)
+        build_rosetta
+        build_mach9
+        copy_macos_licenses "$WORK/mac-licenses"
+        git -C "$RUNTIME" rev-parse HEAD > "$WORK/macos.commit"
+        COPYFILE_DISABLE=1 tar -C "$WORK" -cf - macos.commit stage steam-windows d3dmetal \
+            mach9/stage mac-licenses deps/gstreamer/lib/pkgconfig toolchain/llvm-mingw |
+            zstd -T0 -1 -o "$WORK/macos.tar.zst"
+        exit 0
+        ;;
+    linux)
+        build_linux
+        copy_linux_licenses "$WORK/guest-licenses"
+        git -C "$RUNTIME" rev-parse HEAD > "$WORK/linux.commit"
+        git -C "$LINUX_WINE" rev-parse HEAD > "$WORK/linux/wine-revision"
+        COPYFILE_DISABLE=1 tar -C "$WORK" -cf - linux.commit linux/stage guest-licenses \
+            linux/wine-revision linux/{lkd,neptune}/VERSION.json linux/sysroot/usr/bin \
+            linux/sysroot/usr/lib/x86_64-linux-gnu/pkgconfig |
+            zstd -T0 -1 -o "$WORK/linux.tar.zst"
+        exit 0
+        ;;
+    assemble)
+        revision="$(git -C "$RUNTIME" rev-parse HEAD)"
+        for engine in macos linux; do
+            zstd -dc "$WORK/$engine.tar.zst" | tar -xf - -C "$WORK"
+            [[ "$(<"$WORK/$engine.commit")" == "$revision" ]] || fail "Wrong $engine revision"
+        done
+        linux_wine_commit="$(cat "$WORK/linux/wine-revision")"
+        [[ "$linux_wine_commit" =~ ^[0-9a-f]{40}$ ]] || fail "Invalid Linux Wine revision"
+        stage_done "Restore engines"
+        ;;
+    all)
+        build_rosetta
+        build_linux
+        build_mach9
+        linux_wine_commit="$(git -C "$LINUX_WINE" rev-parse HEAD)"
+        ;;
+    *) fail "Unknown package phase: $phase" ;;
+esac
+
 echo "==> $NAME"
 rm -rf "$WORK/package" "$RELEASE"
 mkdir -p "$WORK/package" "$RELEASE"
@@ -278,7 +340,13 @@ add_linux
 # engines. Copy Mach9 with its symlinks, licences and signature intact.
 cp -cR "$WORK/mach9/stage" "$PACKAGE/arm64"
 check_weak_imports
-copy_licenses
+if [[ "$phase" == assemble ]]; then
+    ditto "$WORK/mac-licenses" "$PACKAGE/licenses"
+    ditto "$WORK/guest-licenses" "$PACKAGE/licenses"
+else
+    copy_macos_licenses "$PACKAGE/licenses"
+    copy_linux_licenses "$PACKAGE/licenses"
+fi
 write_manifest
 if [[ ${2:-} == --fx ]]; then
     jq -e --arg sha "$(git -C "$RUNTIME" rev-parse HEAD)" '

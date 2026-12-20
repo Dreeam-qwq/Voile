@@ -12,7 +12,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  engines:
+    strategy:
+      matrix:
+        engine: [macos, linux]
     if: github.repository == 'Dreeam-qwq/Voile' && github.ref == 'refs/heads/dev/dreeam'
     runs-on: xcode-27
     timeout-minutes: 360
@@ -31,24 +34,36 @@ jobs:
         run: |
           git submodule update --init --depth 1 --jobs 4 wine neptune dxmt
           git -C dxmt submodule update --init --depth 1 include/native/directx
-          bash dev/camera/prepare.sh --full
+          if [[ "${{ matrix.engine }}" == linux ]]; then
+            bash dev/camera/prepare.sh --full
+          fi
       - name: Install build tools
         run: |
           arch -x86_64 /usr/bin/true
-          brew install bison meson ninja pkgconf llvm@15 zstd xz jq
+          brew install bison meson ninja pkgconf zstd xz jq
+          if [[ "${{ matrix.engine }}" == linux ]]; then
+            brew install llvm@15 glib
+            # Only the two host GLib generators are needed, not Rosetta's libraries.
+            mkdir -p build/deps
+            ln -s "$(brew --prefix glib)" build/deps/gstreamer
+          fi
           xcodebuild -downloadComponent MetalToolchain
-          echo "XCODE_BUILD=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_ENV"
+          xcode=$(xcodebuild -version | awk '/Build version/ {print $3}')
+          echo "XCODE_BUILD=${xcode:?missing Xcode build}" >> "$GITHUB_ENV"
           python3 -m venv build/pyenv
           build/pyenv/bin/pip install --quiet mako pyyaml packaging cmake
       - name: Restore verified source downloads
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: build/downloads
-          key: fx-downloads-${{ hashFiles('sources.json') }}
-          restore-keys: fx-downloads-
+          key: fx-downloads-${{ matrix.engine }}-${{ hashFiles('sources.json') }}
+          restore-keys: |
+            fx-downloads-${{ matrix.engine }}-
+            fx-downloads-${{ hashFiles('sources.json') }}
       # Only reuse binaries with the same toolchain and recipe. build.sh
       # checks each stamp when a different sources.json matches the prefix.
       - name: Restore macOS build dependencies
+        if: matrix.engine == 'macos'
         id: deps
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -56,20 +71,118 @@ jobs:
           key: fx-deps-${{ runner.arch }}-${{ env.XCODE_BUILD }}-${{ hashFiles('scripts/build.sh', 'scripts/download.sh', 'patches/**') }}-${{ hashFiles('sources.json') }}
           restore-keys: fx-deps-${{ runner.arch }}-${{ env.XCODE_BUILD }}-${{ hashFiles('scripts/build.sh', 'scripts/download.sh', 'patches/**') }}-
       - name: Build FreeType, GnuTLS, GStreamer and LLVM
-        if: steps.deps.outputs.cache-hit != 'true'
+        if: matrix.engine == 'macos' && steps.deps.outputs.cache-hit != 'true'
         run: |
           PATH="$PWD/build/pyenv/bin:$PATH" ./scripts/build.sh --deps-only
           echo "macOS dependency preparation: ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"
       - name: Save dependencies before building Wine
-        if: steps.deps.outputs.cache-hit != 'true'
+        if: matrix.engine == 'macos' && steps.deps.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ env.DEPS_PATHS }}
           key: ${{ steps.deps.outputs.cache-primary-key }}
+      # No prefix restores for installed binaries. Keep each output and all
+      # stamps that depend on its object tree in the same cache entry.
+      - name: Identify compiler, pinned trees and applied FX patches
+        shell: bash
+        run: |
+          dxmt=$(git rev-parse HEAD:dxmt)
+          # Match build.sh's DXMT stamp, including the DirectX submodule.
+          submodules=$(git -C dxmt submodule status --recursive | shasum -a 256 | cut -d' ' -f1)
+          echo "DXMT_KEY=$dxmt-$submodules" >> "$GITHUB_ENV"
+          if [[ "${{ matrix.engine }}" == macos ]]; then
+            wine=$(git rev-parse HEAD:wine)
+          else
+            # prepare.sh applies the patches to the index with git apply --index.
+            wine=$(git -C build/fx/wine write-tree)
+            lkd=$(git -C build/fx/voile-lkd write-tree)
+            neptune=$(git rev-parse HEAD:neptune)
+            tools=$(brew list --versions llvm@15 zstd glib | shasum -a 256 | cut -d' ' -f1)
+            echo "LKD_KEY=$lkd" >> "$GITHUB_ENV"
+            echo "NEPTUNE_KEY=$neptune" >> "$GITHUB_ENV"
+            echo "LINUX_KEY=${{ runner.arch }}-$XCODE_BUILD-$tools-${{ hashFiles('scripts/build-linux.sh', 'scripts/download.sh', 'sources.json') }}" >> "$GITHUB_ENV"
+          fi
+          echo "FX_WINE_KEY=$wine" >> "$GITHUB_ENV"
+      - name: Cache Rosetta Wine with DXMT, GStreamer, Mono and Steam bridge
+        if: matrix.engine == 'macos'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            build/stage
+            build/stamps/wine
+            build/stamps/dxmt
+            build/stamps/gstreamer-stage
+            build/stamps/wine-mono
+            build/stamps/steam
+          key: fx-rosetta-${{ runner.arch }}-${{ env.XCODE_BUILD }}-${{ env.FX_WINE_KEY }}-${{ env.DXMT_KEY }}-${{ hashFiles('scripts/build.sh', 'scripts/download.sh', 'sources.json', 'patches/**') }}
+      - name: Cache Linux Wine with its matching Steam bridge
+        if: matrix.engine == 'linux'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            build/linux/stage/wine
+            build/linux/stamps/wine
+            build/linux/stamps/steam
+          key: fx-linux-wine-${{ env.LINUX_KEY }}-${{ env.FX_WINE_KEY }}-${{ hashFiles('scripts/build.sh', 'dev/camera/prepare.sh', 'patches/**') }}
+      - name: Cache LKD and FEX
+        if: matrix.engine == 'linux'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            build/linux/lkd
+            build/linux/stamps/lkd
+          key: fx-lkd-${{ env.LINUX_KEY }}-${{ env.LKD_KEY }}-${{ hashFiles('dev/camera/prepare.sh') }}
+      - name: Cache Neptune
+        if: matrix.engine == 'linux'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            build/linux/neptune
+            build/linux/stamps/neptune
+          key: fx-neptune-${{ env.LINUX_KEY }}-${{ env.NEPTUNE_KEY }}
+      - name: Cache native DXMT
+        if: matrix.engine == 'linux'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            build/linux/dxmt
+            build/linux/stamps/dxmt
+          key: fx-dxmt-${{ env.LINUX_KEY }}-${{ env.DXMT_KEY }}
+      - name: Build and stage ${{ matrix.engine }}
+        run: |
+          version=$(jq -er '[.releases[] | select(.withdrawn | not)][0].version' voile-feed.json)
+          PATH="$PWD/build/pyenv/bin:$PATH" ./scripts/package.sh "$version" --fx "${{ matrix.engine }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: engine-${{ matrix.engine }}
+          path: build/${{ matrix.engine }}.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  build:
+    needs: engines
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Prepare manifest inputs and verification tools
+        run: |
+          git submodule update --init --depth 1 --jobs 4 wine dxmt
+          brew install pkgconf zstd xz jq
+          xcodebuild -downloadComponent MetalToolchain
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          pattern: engine-*
+          merge-multiple: true
+          path: build
       - name: Package and smoke-test Rosetta, Linux FX and Mach9
         run: |
           version=$(jq -er '[.releases[] | select(.withdrawn | not)][0].version' voile-feed.json)
-          PATH="$PWD/build/pyenv/bin:$PATH" ./scripts/package.sh "$version" --fx
+          ./scripts/package.sh "$version" --fx assemble
           cd build/release
           shasum -a 256 -c "voile-$version.tar.xz.sha256"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -79,6 +192,7 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 2
+          overwrite: true
 
   publish:
     needs: build

@@ -13,6 +13,13 @@ sources. For Linux it prepares the paired FX Wine and voile-lkd sources in
 1.28.10 and includes the pinned streaming plugins. The separate camera overlay
 workflow is not needed for this archive.
 
+CI builds Rosetta and Mach9 on one Mac and Linux FX on another. Each Wine
+cache includes its Steam bridge; LKD/FEX, Neptune and native DXMT have
+separate caches. The Linux cache keys use the patched source trees, so a
+Wine patch does not invalidate the other engines. A fresh job checks both
+stage revisions, assembles the archive and runs the same smoke tests even
+on cache hits. Local `scripts/package.sh <version> --fx` stays sequential.
+
 A successful build publishes a prerelease tagged `fx-<run-id>-<attempt>` on
 the exact commit, not on main. The version in `runtime.json` is the upstream
 base version. Obelisk FX pins the commit and archive SHA-256 to distinguish
