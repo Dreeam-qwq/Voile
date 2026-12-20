@@ -15,8 +15,8 @@ checkout() {
 patches="$PWD/dev/camera"
 if [[ ${1:-} == --full ]]; then
     # Keep the macOS Wine submodule intact for Rosetta and Mach9.
-    mkdir -p build/fx
-    cd build/fx
+    mkdir -p build/dev
+    cd build/dev
 fi
 checkout wine voile-wine 320857edd847f6623518b3ef936dfbfe815e6fb1
 checkout voile-lkd voile-lkd e5b5d48ce4e22c07175ec06d5193802603e21346

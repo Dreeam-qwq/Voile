@@ -4,25 +4,25 @@
 
 This repository holds the recipe that builds the runtime from its pinned sources, and publishes it as releases. Obelisk downloads the release it pins with the first Windows game: players never need anything from here.
 
-## FX builds
+## Development builds
 
 On `Dreeam-qwq/Voile:dev/dreeam`, [dev-build.yml](.github/workflows/dev-build.yml) builds and tests
 a full archive on each push. It preserves the pinned macOS Wine and Mach9
-sources. For Linux it prepares the paired FX Wine and voile-lkd sources in
-`build/fx` with the camera, IME and audio renderer patches, builds GStreamer
+sources. For Linux it prepares the paired SpecialOperations Wine and voile-lkd sources in
+`build/dev` with the camera, IME and audio renderer patches, builds GStreamer
 1.28.10 and includes the pinned streaming plugins. The separate camera overlay
 workflow is not needed for this archive.
 
-CI builds Rosetta and Mach9 on one Mac and Linux FX on another. Each Wine
+CI builds Rosetta and Mach9 on one Mac and Linux on another. Each Wine
 cache includes its Steam bridge; LKD/FEX, Neptune and native DXMT have
 separate caches. The Linux cache keys use the patched source trees, so a
 Wine patch does not invalidate the other engines. A fresh job checks both
 stage revisions, assembles the archive and runs the same smoke tests even
-on cache hits. Local `scripts/package.sh <version> --fx` stays sequential.
+on cache hits. Local `scripts/package.sh <version> --dev` stays sequential.
 
-A successful build publishes a prerelease tagged `fx-<run-id>-<attempt>` on
+A successful build publishes a prerelease tagged `dreeam-<run-id>-<attempt>` on
 the exact commit, not on main. The version in `runtime.json` is the upstream
-base version. Obelisk FX pins the commit and archive SHA-256 to distinguish
+base version. Obelisk pins the commit and archive SHA-256 to distinguish
 different builds of that version. Do not replace published assets or remove
 releases still used by an app build.
 

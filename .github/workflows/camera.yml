@@ -1,4 +1,4 @@
-name: FX Linux Camera
+name: Linux Camera
 on:
   push:
     branches: [dev/camera]
@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: fx-camera-${{ github.ref }}
+  group: camera-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -30,7 +30,7 @@ jobs:
         with:
           path: build/downloads
           key: camera-downloads-${{ runner.arch }}-${{ hashFiles('sources.json') }}
-      - name: Prepare pinned FX sources and build tools
+      - name: Prepare pinned camera sources and build tools
         run: |
           bash dev/camera/prepare.sh
           ./scripts/build.sh --linux-tools
@@ -48,7 +48,7 @@ jobs:
         run: bash dev/camera/package.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Voile-FX-Camera-${{ github.sha }}
+          name: Voile-Camera-${{ github.sha }}
           path: build/camera-dist/
           if-no-files-found: error
           compression-level: 0

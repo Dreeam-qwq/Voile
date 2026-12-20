@@ -52,11 +52,11 @@ stage_done() {
 phase=${3:-all}
 xz_level=-9
 LINUX_WINE="$RUNTIME/wine"
-if [[ ${2:-} == --fx ]]; then
+if [[ ${2:-} == --dev || ${2:-} == --fx ]]; then
     xz_level=-3
-    LINUX_WINE="$WORK/fx/wine"
+    LINUX_WINE="$WORK/dev/wine"
 elif [[ "$phase" != all ]]; then
-    fail "Split packaging is for FX builds only"
+    fail "Split packaging is for development builds only"
 fi
 
 build_rosetta() {
@@ -71,9 +71,9 @@ build_mach9() {
 
 build_linux() {
     if [[ "$LINUX_WINE" != "$RUNTIME/wine" ]]; then
-        "$RUNTIME/scripts/build.sh" --linux-tools --fx
-        stage_done "FX Wine host tools"
-        "$RUNTIME/scripts/build-linux.sh" --fx
+        "$RUNTIME/scripts/build.sh" --linux-tools --dev
+        stage_done "Linux Wine host tools"
+        "$RUNTIME/scripts/build-linux.sh" --dev
     else
         "$RUNTIME/scripts/build-linux.sh"
     fi
@@ -348,7 +348,7 @@ else
     copy_linux_licenses "$PACKAGE/licenses"
 fi
 write_manifest
-if [[ ${2:-} == --fx ]]; then
+if [[ "$LINUX_WINE" != "$RUNTIME/wine" ]]; then
     jq -e --arg sha "$(git -C "$RUNTIME" rev-parse HEAD)" '
         .voile == $sha and .linux.camera.protocol == 1 and
         (.linux.camera.sha256 | length == 4) and .linux.gstreamer == "1.28.10"
@@ -358,7 +358,7 @@ if [[ ${2:-} == --fx ]]; then
     done
 fi
 stage_done "Assembly and stripping"
-# Use parallel xz for both formats, with faster compression for FX builds.
+# Use parallel xz for both formats, with faster compression for development builds.
 COPYFILE_DISABLE=1 tar --create --no-mac-metadata --no-xattrs --uid 0 --gid 0 --numeric-owner \
     --file - -C "$WORK/package" "$NAME" | xz "$xz_level" -T0 > "$ARCHIVE"
 stage_done "Compression (xz $xz_level)"
